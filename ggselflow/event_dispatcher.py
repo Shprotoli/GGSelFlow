@@ -2,8 +2,8 @@ from typing import Callable
 
 from ggsel_py import GgselApiMaster, AsyncGClient
 
-from handlers.chat_handler import Handler, ChatHandler
-from handlers.cache import ChatCache
+from ggselflow.handlers.chat_handler import Handler, ChatHandler
+from ggselflow.handlers.cache import ChatCache
 
 
 class EventDispatcher:
