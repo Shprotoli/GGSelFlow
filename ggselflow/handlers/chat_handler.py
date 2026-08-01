@@ -140,8 +140,6 @@ class ChatHandler(Handler):
         return contexts
 
     async def _dispatch(self, result: ApiResult):
-        # todo: Сделать, обработку, если `_dispatch` падает с ошибкой,
-        #  то кеш откатывается (чтобы события о которых не было уведомлено не потерялись)
         cache_: ChatCache = self._cache
         cache_.clear_new_event()
 
