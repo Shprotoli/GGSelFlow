@@ -1,6 +1,6 @@
 from typing import Any, Hashable, Collection
 
-from other.models.handler.chat import ChatItem
+from ggselflow.other.models.handler.chat import ChatItem
 
 
 class Cache:

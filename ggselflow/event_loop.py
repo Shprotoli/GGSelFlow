@@ -1,7 +1,7 @@
 from asyncio import create_task, Queue, sleep, Task
 from typing import Callable
 
-from handlers.chat_handler import Handler
+from ggselflow.handlers.chat_handler import Handler
 
 MAX_SIZE = 50
 

@@ -8,10 +8,11 @@ from ggsel_py.schemas.v1.info_order_object import InfoOrderObject
 from ggsel_py.schemas.v1.messages_object import MessagesObject
 from ggsel_py.schemas.v1.offer_object import OfferObject
 from ggsel_py.tools.handlers import ApiResult
-from handlers.cache import Cache, ChatCache
-from other.logger.loggers import GLogger, TimeLogger
-from other.models.handler.message import MessageContext, MessageData, OrderData, ProductData
-from other.models.handler.chat import ChatItem
+
+from ggselflow.handlers.cache import Cache, ChatCache
+from ggselflow.other.logger.loggers import GLogger, TimeLogger
+from ggselflow.other.models.handler.message import MessageContext, MessageData, OrderData, ProductData
+from ggselflow.other.models.handler.chat import ChatItem
 
 logger = GLogger(__name__)
 

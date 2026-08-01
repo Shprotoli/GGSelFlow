@@ -5,10 +5,10 @@ from logging.config import dictConfig
 from ggsel_py import ApiLimiter
 from ggsel_py.api.client import LIMIT_REQUESTS_PER_SECOND, LIMIT_ASYNC_REQUESTS
 
-from event_dispatcher import EventDispatcher
-from event_loop import EventLoop
-import other.logger.config as logger_config
-from other.logger.config import LOGGING_CONFIG
+from ggselflow.event_dispatcher import EventDispatcher
+from ggselflow.event_loop import EventLoop
+import ggselflow.other.logger.config as logger_config
+from ggselflow.other.logger.config import LOGGING_CONFIG
 
 
 class Bot:

@@ -4,7 +4,7 @@ from contextlib import ContextDecorator
 from logging import getLogger
 from enum import StrEnum
 
-from other.logger import config
+from ggselflow.other.logger import config
 
 
 class LoggerType(StrEnum):
