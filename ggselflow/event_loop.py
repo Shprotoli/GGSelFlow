@@ -1,7 +1,10 @@
-from asyncio import create_task, Queue, sleep, Task
+from asyncio import create_task, Queue, sleep, Task, gather
 from typing import Callable
 
 from ggselflow.handlers.chat_handler import Handler
+from ggselflow.other.logger.loggers import GLogger
+
+logger = GLogger(__name__)
 
 MAX_SIZE = 50
 
@@ -61,6 +64,15 @@ class EventLoop:
         self._result_task_queue = Queue(maxsize=MAX_SIZE)
         self._task_queue = events_subscribed
 
+    async def listen(self):
+        worker_task = create_task(self.worker())
+        producer_task = create_task(self.producer())
+
+        await gather(
+            worker_task,
+            producer_task,
+        )
+
     async def worker(self):
         """
         Обрабатывает результаты задач, подготовленных методом :py:meth:`Handler._update`.
@@ -85,39 +97,6 @@ class EventLoop:
                 dispatch_func(task.result(), task_queue_)
             finally:
                 self._result_task_queue.task_done()
-
-    def _done_callback(
-            self,
-            task: Task,
-            dispatch_func: Callable,
-    ):
-        """
-        Функция callback-адаптер, для вызова асинхронной функции :py:meth:`EventLoop._put_result`,
-        котора сохранит результат работы
-
-        :param task: Task, созданный в :py:meth:`Handler.update`
-        :param dispatch_func: Функция :py:meth:`Handler.dispatch` у класса, наследующегося от :py:class:`Handler`
-        """
-        create_task(self._put_result(task, dispatch_func))
-
-    async def _put_result(
-            self,
-            task: Task,
-            dispatch_func: Callable,
-    ):
-        """
-        Данный метод дожидается добавления выполненной задачи (переменная `task`) из метода :py:meth:`Handler.update`
-        в :py:attr:`EventLoop._result_task_queue`.
-
-        Этот метод сделан потому что :py:attr:`EventLoop._result_task_queue` может быть переполнено
-        и требуется `await` для ожидание, когда он станет свободным
-
-        :param task: Task, созданный в :py:meth:`Handler.update`
-        :param dispatch_func: Функция :py:meth:`Handler.dispatch` у класса, наследующегося от :py:class:`Handler`
-        """
-        await self._result_task_queue.put(
-            (task, dispatch_func, self._task_queue)
-        )
 
     async def producer(self):
         """
@@ -153,7 +132,43 @@ class EventLoop:
             for handler_title, handler in list(self._task_queue.items()):
                 handler: Handler
 
+                logger.info(
+                    f"Обработка события `{handler_title}` <class: {handler.__class__.__name__} | call func: update>")
+
                 self._task_queue.pop(handler_title)
                 handler.update(self._done_callback)
 
             await sleep(self._delay)
+
+    def _done_callback(
+            self,
+            task: Task,
+            dispatch_func: Callable,
+    ):
+        """
+        Функция callback-адаптер, для вызова асинхронной функции :py:meth:`EventLoop._put_result`,
+        котора сохранит результат работы
+
+        :param task: Task, созданный в :py:meth:`Handler.update`
+        :param dispatch_func: Функция :py:meth:`Handler.dispatch` у класса, наследующегося от :py:class:`Handler`
+        """
+        create_task(self._put_result(task, dispatch_func))
+
+    async def _put_result(
+            self,
+            task: Task,
+            dispatch_func: Callable,
+    ):
+        """
+        Данный метод дожидается добавления выполненной задачи (переменная `task`) из метода :py:meth:`Handler.update`
+        в :py:attr:`EventLoop._result_task_queue`.
+
+        Этот метод сделан потому что :py:attr:`EventLoop._result_task_queue` может быть переполнено
+        и требуется `await` для ожидание, когда он станет свободным
+
+        :param task: Task, созданный в :py:meth:`Handler.update`
+        :param dispatch_func: Функция :py:meth:`Handler.dispatch` у класса, наследующегося от :py:class:`Handler`
+        """
+        await self._result_task_queue.put(
+            (task, dispatch_func, self._task_queue)
+        )
