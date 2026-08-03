@@ -1,13 +1,8 @@
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
-
-class BaseSchema(BaseModel):
-    model_config = ConfigDict(
-        extra="ignore",
-        populate_by_name=True,
-    )
+from ggselflow.other.models.base import BaseSchema
 
 
 class MessageData(BaseSchema):

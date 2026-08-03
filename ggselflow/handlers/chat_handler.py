@@ -53,9 +53,11 @@ class Handler(ABC):
 
         task.add_done_callback(add_in_task_queue)
 
-    @abstractmethod
-    def register(self, func: Callable):
-        pass
+    def _register(self, function_call: tuple[Callable, dict]):
+        self._register_function.append(function_call)
+
+        logger.info(
+            f"Функция {function_call[0]} с параметрами {function_call[1]} зарегистрирована в обработчике <class: {self.__class__.__name__}>")
 
     async def _update(self):
         try:
@@ -80,8 +82,8 @@ class ChatHandler(Handler):
     ):
         super().__init__(func_api, args_api_func, api_master, cache)
 
-    def register(self, func: Callable):
-        self._register_function.append(func)
+    def register(self, func: Callable, parameters: dict):
+        self._register((func, parameters))
 
     async def _fetch_chat_context_data(
             self,
@@ -141,7 +143,6 @@ class ChatHandler(Handler):
 
     async def _dispatch(self, result: ApiResult):
         cache_: ChatCache = self._cache
-        cache_.clear_new_event()
 
         try:
             with TimeLogger("ChatHandler <func: _dispatch>"):
@@ -158,7 +159,10 @@ class ChatHandler(Handler):
                     last_events_keys.add(email)
 
                     if not cache_.get(email) or not cache_.value_equals(email, last_active):
-                        cache_.add(chat, email, last_active)
+                        logger.info(
+                            f"Обнаружено новое сообщение от [email: {email} | ID заказа: {id_i}], делаем запросы для получения данных")
+
+                        cache_.add(email, last_active)
 
                         tasks_messages.append(
                             self.api.api_v1.chats.list_messages(id_i=id_i, newer=True)
@@ -167,17 +171,21 @@ class ChatHandler(Handler):
                             self.api.api_v1.orders.order_info(invoice_id=id_i)
                         )
 
+                logger.debug(
+                    f"Количество непрочитанный чатов {len(chats)}(+{len(tasks_messages)})")
+
                 messages, orders, products = await self._fetch_chat_context_data(tasks_messages, tasks_orders)
                 messages_contexts = self._build_message_contexts(messages, orders, products)
 
                 cache_.sync_state(last_events_keys)
+                if not cache_.state_and_backup_equals():
+                    cache_.backup_state()
 
                 for context in messages_contexts:
-                    for func in self._register_function:
-                        func(context)
+                    for func, parameters in self._register_function:
+                        if context.contains(**parameters):
+                            func(context)
         except AttributeError as e:
-            logger.error(f"Аргумент из-за которого возникла ошибка: {e.name}")
-            logger.error(f"Значение переменной в которой возникла ошибка: {e.obj}")
-            logger.exception(f"Возникло исключение <{e}>", e)
+            logger.exception(f"Возникло исключение <{e}> | Аргумент <{e.name}> | Значение переменной <{e.obj}>", e)
 
             cache_.recover()

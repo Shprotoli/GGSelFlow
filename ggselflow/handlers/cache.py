@@ -1,29 +1,35 @@
 from typing import Any, Hashable, Collection
 
-from ggselflow.other.models.handler.chat import ChatItem
+from ggselflow.other.logger.loggers import GLogger
+
+logger = GLogger(__name__)
 
 
 class Cache:
-    _state: dict
-
     def __init__(self):
-        self._new_event = []
-        self._old_state_values = []
+        self._state = {}
+        self._state_backup = {}
 
     def get(self, key: Hashable, default: Any = None) -> Any:
         return self._state.get(key, default)
 
     def value_equals(self, key: Hashable, value: Any) -> bool:
         """
-        Данный метод сравнивает переданное значение и значение, которое находится в :py:attr:`Handler.state`
+        Данный метод сравнивает переданное значение и значение, которое находится в :py:attr:`Handler._state`
 
         :param key: Ключ для получения текущего значения в `state`
         :param value: Значение, с которым хотим сравнить
         """
         return self.get(key) == value
 
-    def clear_new_event(self):
-        self._new_event.clear()
+    def state_and_backup_equals(self) -> bool:
+        """
+        Данный метод сравнивает значения текущего состояния и значения, которые находятся в :py:attr:`Handler._state_backup`
+
+        :param key: Ключ для получения текущего значения в `state`
+        :param value: Значение, с которым хотим сравнить
+        """
+        return self._state == self._state_backup
 
     def delete(self, key: Hashable):
         self._state.pop(key, None)
@@ -34,7 +40,7 @@ class Cache:
 
     def recover(self):
         """
-        Восстанавливает состояние атрибута :py:attr:`Handler.state`, существовавшее
+        Восстанавливает состояние атрибута :py:attr:`Handler._state`, существовавшее
         до последнего вызова :py:meth:`Handler._dispatch`.
 
 
@@ -54,40 +60,34 @@ class Cache:
 
         Для каждого измененного ключа восстанавливается его предыдущее значение.
         Если ключ отсутствовал до вызова :py:meth:`Handler._dispatch`, он удаляется
-        из :py:attr:`Handler.state`.
+        из :py:attr:`Handler._state`.
         """
-        for key, old_values in self._old_state_values:
-            if old_values:
-                self._add(key, old_values)
-            else:
-                self.delete(key)
+        self._state = self._state_backup
 
-    def _add(self, key: Hashable, value: Any):
-        self._state[key] = value
+        logger.debug(
+            f"Значение `_state` было сброшено до `_state_backup` | Текущее значение `_state`: {self._state}")
 
-    def _backup_value(self, key: Hashable):
+    def backup_state(self):
         """
         Метод, который сохраняет старое значение (если есть, если нет, то None)
-        события в Бэкап список (т.е. `_old_state_values`)
+        события в Бэкап список (т.е. `_state_backup`)
 
         :param key: Ключ который нужно сохранить
         """
-        old_value: Any | None = self.get(key)
-        self._old_state_values.append((key, old_value))
+        self._state_backup = self._state
 
-
-class ChatCache(Cache):
-    _state = {}
+        logger.debug(
+            f"Произведен бэкап <class: {self.__class__.__name__}>, текущие значения `_state_backup`: {self._state_backup}")
 
     def sync_state(self, last_events_keys: set):
         """
-        Удаляет из :py:attr:`Handler.state` ключи, которые больше не являются
+        Удаляет из :py:attr:`Handler._state` ключи, которые больше не являются
         актуальными и не должны храниться в кеше.
 
         :param last_events_keys: Последние актуальные ключи событий.
 
 
-        Например, если :py:attr:`Handler.state` содержит::
+        Например, если :py:attr:`Handler._state` содержит::
 
             {
                 "email_1": obj,
@@ -103,7 +103,7 @@ class ChatCache(Cache):
                 "email_3",
             }
 
-        то после выполнения метода :py:attr:`Handler.state` будет содержать::
+        то после выполнения метода :py:attr:`Handler._state` будет содержать::
 
             {
                 "email_1": obj,
@@ -112,15 +112,17 @@ class ChatCache(Cache):
 
 
         Аргумент `last_events_keys` представляет последнее актуальное состояние,
-        а :py:attr:`Handler.state` содержит состояние кеша.
+        а :py:attr:`Handler._state` содержит состояние кеша.
         Поэтому ключи, отсутствующие в `last_events_keys`, считаются устаревшими и удаляются.
         """
         legacy_state_keys = set(self._state.keys()) - last_events_keys
         if legacy_state_keys:
             self.delete_keys(legacy_state_keys)
 
-    def add(self, chat: ChatItem, email: str, last_active: str):
-        self._backup_value(email)
+    def _add(self, key: Hashable, value: Any):
+        self._state[key] = value
 
+
+class ChatCache(Cache):
+    def add(self, email: str, last_active: str):
         self._add(email, last_active)
-        self._new_event.append(chat)
