@@ -2,24 +2,13 @@ from typing import Any
 
 from pydantic import Field
 
+from ggselflow.other.models.api.ggsel_api import BuyerInfo, ProductImage
 from ggselflow.other.models.base import BaseSchema
 
 
 class MessageData(BaseSchema):
     text: str = Field(alias="message")
     date_written: str = Field(alias="date_write")
-
-
-class BuyerInfo(BaseSchema):
-    payment_method: str | None = None
-
-    account: str | None = None
-    email: str | None = None
-    phone: str | None = None
-    skype: str | None = None
-    whatsapp: str | None = None
-    ip_address: str | None = None
-    payment_aggregator: str | None = None
 
 
 class OrderData(BaseSchema):
@@ -33,12 +22,6 @@ class OrderData(BaseSchema):
 
     options: list[dict[str, Any]] = Field(default_factory=list)
     buyer_info: BuyerInfo
-
-
-class ProductImage(BaseSchema):
-    url: str
-    width: int | None = None
-    height: int | None = None
 
 
 class ProductData(BaseSchema):

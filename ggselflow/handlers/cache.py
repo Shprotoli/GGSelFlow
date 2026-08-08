@@ -62,6 +62,9 @@ class Cache:
         Если ключ отсутствовал до вызова :py:meth:`Handler._dispatch`, он удаляется
         из :py:attr:`Handler._state`.
         """
+        logger.debug(
+            f"Значение `_state` до сброса: {self._state}")
+
         self._state = self._state_backup
 
         logger.debug(
@@ -74,10 +77,21 @@ class Cache:
 
         :param key: Ключ который нужно сохранить
         """
+        logger.debug(
+            f"Значение бэкапа `_state_backup` <class: {self.__class__.__name__}> до обновления: {self._state_backup}")
+
         self._state_backup = self._state
 
         logger.debug(
-            f"Произведен бэкап <class: {self.__class__.__name__}>, текущие значения `_state_backup`: {self._state_backup}")
+            f"Произведен бэкап <class: {self.__class__.__name__}> | Текущие значения `_state_backup`: {self._state_backup}")
+
+    def _add(self, key: Hashable, value: Any):
+        self._state[key] = value
+
+
+class ChatCache(Cache):
+    def add(self, email: str, last_active: str):
+        self._add(email, last_active)
 
     def sync_state(self, last_events_keys: set):
         """
@@ -119,10 +133,7 @@ class Cache:
         if legacy_state_keys:
             self.delete_keys(legacy_state_keys)
 
-    def _add(self, key: Hashable, value: Any):
-        self._state[key] = value
 
-
-class ChatCache(Cache):
-    def add(self, email: str, last_active: str):
-        self._add(email, last_active)
+class OrderCache(Cache):
+    def add(self, id_i: int, date_sale: str):
+        self._add(id_i, date_sale)

@@ -2,7 +2,7 @@ from typing import Callable
 
 from ggsel_py import GgselApiMaster, AsyncGClient
 
-from ggselflow.handlers.chat_handler import Handler, ChatHandler
+from ggselflow.handlers.handler import Handler, ChatHandler, OrderHandler
 from ggselflow.handlers.cache import ChatCache
 from ggselflow.other.logger.loggers import GLogger
 
@@ -36,6 +36,18 @@ class EventDispatcher:
 
         return decorator
 
+    def order(self, match_all=False, **match_field):
+        def decorator(func: Callable):
+            self._subscribe(
+                handler_title=self._order_handler.HANDLER_TITLE,
+                handler=self._order_handler,
+            )
+            self._order_handler.register(func, {"match_all": match_all, **match_field})
+
+            return func
+
+        return decorator
+
     def _subscribe(
             self,
             handler_title: str,
@@ -46,14 +58,20 @@ class EventDispatcher:
         logger.info(f"Зарегистрировано новое событие `{handler_title}` <class: {handler.__class__.__name__}>")
 
     def _init_handlers(self):
-        func_api_ = self._api_v1.chats.list_chats
-        args_func_api = {
-            "filter_new": True,
-        }
-        api_ = self._api_master
-        cache = ChatCache()
-
-        self._chat_handler = ChatHandler(func_api_, args_func_api, api_, cache)
+        self._chat_handler = ChatHandler(
+            self._api_v1.chats.list_chats,
+            {
+                "filter_new": True,
+            },
+            self._api_master,
+            ChatCache()
+        )
+        self._order_handler = OrderHandler(
+            self._api_v1.orders.last_sales,
+            {},
+            self._api_master,
+            ChatCache()
+        )
 
     def _init_api(
             self,

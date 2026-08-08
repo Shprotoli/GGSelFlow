@@ -9,10 +9,12 @@ from ggsel_py.schemas.v1.messages_object import MessagesObject
 from ggsel_py.schemas.v1.offer_object import OfferObject
 from ggsel_py.tools.handlers import ApiResult
 
-from ggselflow.handlers.cache import Cache, ChatCache
+from ggselflow.handlers.cache import Cache, ChatCache, OrderCache
 from ggselflow.other.logger.loggers import GLogger, TimeLogger
-from ggselflow.other.models.handler.message import MessageContext, MessageData, OrderData, ProductData
-from ggselflow.other.models.handler.chat import ChatItem
+from ggselflow.other.models.handler.message import MessageContext, MessageData, OrderData as MessageOrderData, \
+    ProductData
+from ggselflow.other.models.handler.order import OrderContext, OrderData
+from ggselflow.other.models.api.item import ChatItem, InvoiceItem, ProductItem
 
 logger = GLogger(__name__)
 
@@ -53,6 +55,9 @@ class Handler(ABC):
 
         task.add_done_callback(add_in_task_queue)
 
+    def register(self, func: Callable, parameters: dict):
+        self._register((func, parameters))
+
     def _register(self, function_call: tuple[Callable, dict]):
         self._register_function.append(function_call)
 
@@ -70,20 +75,61 @@ class Handler(ABC):
         pass
 
 
+class OrderHandler(Handler):
+    HANDLER_TITLE = "order"
+
+    async def _dispatch(self, result: ApiResult):
+        cache_: OrderCache = self._cache
+
+        try:
+            with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
+                sales: list[InvoiceItem] = result.sales
+
+                invoice_orders = []
+                tasks_orders = []
+
+                for sale in sales:
+                    id_i: int = sale['invoice_id']
+                    date_sale: str = sale['date']
+
+                    invoice_orders.append(sale['product'])
+
+                    if not cache_.get(id_i) or not cache_.value_equals(id_i, date_sale):
+                        logger.info(
+                            f"Обнаружен новый заказ [invoice_id: {id_i} | Дата: {date_sale}]")
+
+                        cache_.add(id_i, date_sale)
+
+                        tasks_orders.append(
+                            self.api.api_v1.orders.order_info(invoice_id=id_i)
+                        )
+
+                logger.debug(
+                    f"Количество новых заказов {len(tasks_orders)}")
+
+                orders = await gather(*tasks_orders)
+
+                order_contexts = (
+                    OrderContext(order=OrderData.model_validate(order.content),
+                                 product=ProductItem.model_validate(invoice))
+                    for order, invoice in zip(orders, invoice_orders)
+                )
+
+                for context in order_contexts:
+                    for func, parameters in self._register_function:
+                        if context.contains(**parameters):
+                            func(context)
+        except AttributeError as e:
+            logger.exception(f"Возникло исключение <{e}> | Аргумент <{e.name}> | Значение переменной <{e.obj}>", e)
+
+            cache_.recover()
+        else:
+            if not cache_.state_and_backup_equals():
+                cache_.backup_state()
+
+
 class ChatHandler(Handler):
     HANDLER_TITLE = "chats"
-
-    def __init__(
-            self,
-            func_api: Callable,
-            args_api_func: dict,
-            api_master: GgselApiMaster,
-            cache: ChatCache,
-    ):
-        super().__init__(func_api, args_api_func, api_master, cache)
-
-    def register(self, func: Callable, parameters: dict):
-        self._register((func, parameters))
 
     async def _fetch_chat_context_data(
             self,
@@ -134,7 +180,7 @@ class ChatHandler(Handler):
                 contexts.append(
                     MessageContext(
                         message=MessageData.model_validate(message),
-                        order=OrderData.model_validate(order_obj.content),
+                        order=MessageOrderData.model_validate(order_obj.content),
                         product=ProductData.model_validate(product_obj.product),
                     )
                 )
@@ -145,7 +191,7 @@ class ChatHandler(Handler):
         cache_: ChatCache = self._cache
 
         try:
-            with TimeLogger("ChatHandler <func: _dispatch>"):
+            with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
                 chats: list[ChatItem] = result.items
                 tasks_messages = []
                 tasks_orders = []
@@ -178,8 +224,6 @@ class ChatHandler(Handler):
                 messages_contexts = self._build_message_contexts(messages, orders, products)
 
                 cache_.sync_state(last_events_keys)
-                if not cache_.state_and_backup_equals():
-                    cache_.backup_state()
 
                 for context in messages_contexts:
                     for func, parameters in self._register_function:
@@ -189,3 +233,6 @@ class ChatHandler(Handler):
             logger.exception(f"Возникло исключение <{e}> | Аргумент <{e.name}> | Значение переменной <{e.obj}>", e)
 
             cache_.recover()
+        else:
+            if not cache_.state_and_backup_equals():
+                cache_.backup_state()

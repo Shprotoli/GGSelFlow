@@ -1,7 +1,7 @@
 from asyncio import create_task, Queue, sleep, Task, gather
 from typing import Callable
 
-from ggselflow.handlers.chat_handler import Handler
+from ggselflow.handlers.handler import Handler
 from ggselflow.other.logger.loggers import GLogger
 
 logger = GLogger(__name__)
