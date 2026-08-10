@@ -16,10 +16,14 @@ class LoggerType(StrEnum):
 
 
 class GLogger:
-    def __init__(self, title: str, config_logger: str = "BaseLogger", stacklevel=3):
+    def __init__(
+        self,
+        title: str,
+        config_logger: str = "BaseLogger",
+        stacklevel: int = 3,
+    ):
         self._title = title
         self._stacklevel = stacklevel
-
         self._logger = getLogger(config_logger)
 
     def debug(self, message: str, **kwargs):
@@ -31,27 +35,56 @@ class GLogger:
     def warning(self, message: str, **kwargs):
         self._log_message(LoggerType.WARNING, message, **kwargs)
 
-    def error(self, message: str, **kwargs):
-        self._log_message(LoggerType.ERROR, message, **kwargs)
+    def error(self, message: str, *, stacklevel: int | None = None, **kwargs):
+        self._log_message(
+            LoggerType.ERROR,
+            message,
+            stacklevel=stacklevel,
+            **kwargs,
+        )
 
     def critical(self, message: str, **kwargs):
         self._log_message(LoggerType.CRITICAL, message, **kwargs)
 
-    def exception(self, message: str, e: Exception, **kwargs):
+    def exception(
+        self,
+        message: str,
+        e: Exception,
+        *,
+        stacklevel: int | None = None,
+        **kwargs,
+    ):
         frame = extract_tb(e.__traceback__)[-1]
 
-        self._logger.exception(
-            message,
-            type(e).__name__,
-            frame.filename,
-            frame.lineno,
-            **kwargs
-        )
+        if config.FULL_EXCEPTION_LOG:
+            self._logger.exception(
+                f"{message} | {type(e).__name__} | "
+                f"{frame.filename}:{frame.lineno}",
+                stacklevel=stacklevel or self._stacklevel,
+                **kwargs,
+            )
+        else:
+            self.error(
+                message,
+                stacklevel=4,
+                **kwargs,
+            )
 
-    def _log_message(self, type_log: str, message: str, **kwargs) -> str:
+    def _log_message(
+        self,
+        type_log: str,
+        message: str,
+        *,
+        stacklevel: int | None = None,
+        **kwargs,
+    ) -> str:
         log_func = getattr(self._logger, type_log)
-        return log_func(f"[{self.__class__.__name__} | {self._title}]: {message}", stacklevel=self._stacklevel,
-                        **kwargs)
+
+        return log_func(
+            f"[{self.__class__.__name__} | {self._title}]: {message}",
+            stacklevel=stacklevel or self._stacklevel,
+            **kwargs,
+        )
 
 
 """
