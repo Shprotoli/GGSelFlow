@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from asyncio import create_task, gather, Task
 from functools import partial
-from typing import Callable
+from typing import Callable, Any, Iterable, Coroutine, NoReturn
 
 from ggsel_py import GgselApiMaster
 from ggsel_py.schemas.v1.info_order_object import InfoOrderObject
@@ -64,6 +64,12 @@ class Handler(ABC):
         logger.info(
             f"Функция {function_call[0]} с параметрами {function_call[1]} зарегистрирована в обработчике <class: {self.__class__.__name__}>")
 
+    def _notify(self, context: Iterable[Any]):
+        for context in context:
+            for func, parameters in self._register_function:
+                if context.contains(**parameters):
+                    func(context)
+
     async def _update(self):
         try:
             return await self._func_api(**self._args_api_func)
@@ -78,47 +84,73 @@ class Handler(ABC):
 class OrderHandler(Handler):
     HANDLER_TITLE = "order"
 
+    def _prepare_new_order_requests(self, result: ApiResult, product_ids: list[NoReturn], order_tasks: list[NoReturn]) \
+            -> tuple[list[ProductItem], list[Coroutine]]:
+        """
+        Подготавливает API-запросы для получения полной информации о новых заказах.
+
+        Метод проверяет заказы по состоянию cache, определяет новые заказы,
+        обновляет cache и формирует корутины запросов к GGSel API.
+
+        :param result:
+            Результат запроса с информацией о продажах.
+
+        :param product_ids (передается пустым и заполняется в данном методе!):
+            Список ID продуктов, связанных с полученными заказами.
+            Заполняется внутри метода.
+
+        :param order_tasks (передается пустым и заполняется в данном методе!):
+            Список корутин запросов для получения информации о новых заказах.
+            Заполняется внутри метода.
+
+        :return:
+            Кортеж из двух списков:
+            - product_ids — ID продуктов полученных заказов;
+            - order_tasks — запросы на получение информации о новых заказах.
+        """
+        cache_: OrderCache = self._cache
+        sales: list[InvoiceItem] = result.sales
+
+        for sale in sales:
+            invoice_id: int = sale['invoice_id']
+            date_sale: str = sale['date']
+
+            product_ids.append(sale['product'])
+
+            if not cache_.get(invoice_id) or not cache_.value_equals(invoice_id, date_sale):
+                logger.info(
+                    f"Обнаружен новый заказ [invoice_id: {invoice_id} | Дата: {date_sale}]")
+
+                cache_.add(invoice_id, date_sale)
+
+                order_tasks.append(
+                    self.api.api_v1.orders.order_info(invoice_id=invoice_id)
+                )
+
+        logger.debug(
+            f"Количество новых заказов {len(order_tasks)}")
+
+        return product_ids, order_tasks
+
     async def _dispatch(self, result: ApiResult):
         cache_: OrderCache = self._cache
 
         try:
             with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
-                sales: list[InvoiceItem] = result.sales
+                product_ids = []
+                order_tasks = []
 
-                invoice_orders = []
-                tasks_orders = []
+                self._prepare_new_order_requests(result, product_ids=product_ids, order_tasks=order_tasks)
 
-                for sale in sales:
-                    id_i: int = sale['invoice_id']
-                    date_sale: str = sale['date']
-
-                    invoice_orders.append(sale['product'])
-
-                    if not cache_.get(id_i) or not cache_.value_equals(id_i, date_sale):
-                        logger.info(
-                            f"Обнаружен новый заказ [invoice_id: {id_i} | Дата: {date_sale}]")
-
-                        cache_.add(id_i, date_sale)
-
-                        tasks_orders.append(
-                            self.api.api_v1.orders.order_info(invoice_id=id_i)
-                        )
-
-                logger.debug(
-                    f"Количество новых заказов {len(tasks_orders)}")
-
-                orders = await gather(*tasks_orders)
+                orders = await gather(*order_tasks)
 
                 order_contexts = (
                     OrderContext(order=OrderData.model_validate(order.content),
                                  product=ProductItem.model_validate(invoice))
-                    for order, invoice in zip(orders, invoice_orders)
+                    for order, invoice in zip(orders, product_ids)
                 )
 
-                for context in order_contexts:
-                    for func, parameters in self._register_function:
-                        if context.contains(**parameters):
-                            func(context)
+                self._notify(order_contexts)
         except AttributeError as e:
             logger.exception(f"Возникло исключение <{e}> | Аргумент <{e.name}> | Значение переменной <{e.obj}>", e)
 
@@ -133,14 +165,28 @@ class ChatHandler(Handler):
 
     async def _fetch_chat_context_data(
             self,
-            message_tasks: list,
-            order_tasks: list,
+            message_tasks: list[Coroutine],
+            order_tasks: list[Coroutine],
             /,
     ) -> tuple[list[MessagesObject], list[InfoOrderObject], list[OfferObject]]:
-        messages_info: list[MessagesObject]
-        orders_info: list[InfoOrderObject]
-        products_info: list[OfferObject]
+        """
+        Получает данные, необходимые для формирования контекста сообщений.
 
+        Метод выполняет запросы для получения сообщений и информации о заказах,
+        после чего получает информацию о продуктах, связанных с заказами.
+
+        :param message_tasks:
+            Список корутин запросов для получения сообщений.
+
+        :param order_tasks:
+            Список корутин запросов для получения информации о заказах.
+
+        :return:
+            Кортеж из трёх списков:
+            - messages — полученные сообщения;
+            - orders — полученная информация о заказах;
+            - order_products — информация о продуктах, связанных с заказами.
+        """
         messages, orders = await gather(
             gather(*message_tasks),
             gather(*order_tasks),
@@ -169,66 +215,137 @@ class ChatHandler(Handler):
 
     def _build_message_contexts(
             self,
+            emails: list[str],
+
             messages: list[MessagesObject],
             orders: list[InfoOrderObject],
             products: list[OfferObject],
-    ) -> list[MessageContext]:
-        contexts: list[MessageContext] = []
+    ) -> tuple[list[MessageContext], set[str]]:
+        """
+        Формирует контексты сообщений на основе полученных данных.
 
-        for messages_obj, order_obj, product_obj in zip(messages, orders, products):
-            for message in messages_obj.messages:
-                contexts.append(
-                    MessageContext(
-                        message=MessageData.model_validate(message),
-                        order=MessageOrderData.model_validate(order_obj.content),
-                        product=ProductData.model_validate(product_obj.product),
+        Метод объединяет сообщения, заказы и информацию о продуктах,
+        валидирует полученные данные и создаёт объекты MessageContext.
+
+        :param emails:
+            Список email пользователей, соответствующий полученным сообщениям,
+            заказам и продуктам.
+
+        :param messages:
+            Список объектов с сообщениями пользователей.
+
+        :param orders:
+            Список объектов с информацией о заказах.
+
+        :param products:
+            Список объектов с информацией о продуктах.
+
+        :return:
+            Кортеж из двух значений:
+            - contexts — список сформированных контекстов сообщений;
+            - retry_emails — множество email пользователей, для которых
+              не удалось корректно сформировать контекст.
+        """
+        contexts: list[MessageContext] = []
+        retry_emails = set()
+
+        for email, messages_obj, order_obj, product_obj in zip(emails, messages, orders, products):
+            try:
+                for message in messages_obj.messages:
+                    contexts.append(
+                        MessageContext(
+                            message=MessageData.model_validate(message),
+                            order=MessageOrderData.model_validate(order_obj.content),
+                            product=ProductData.model_validate(product_obj.product),
+                        )
                     )
+            except AttributeError:
+                retry_emails.add(email)
+                logger.warning(f"Чат пользователя {email} не был корректно получен от GGSel API, вызвано исключение")
+
+        return contexts, retry_emails
+
+    def _prepare_new_chat_requests(self, result: ApiResult, last_events: set[NoReturn], new_events: list[NoReturn]) \
+            -> tuple[list[Coroutine], list[Coroutine]]:
+        """
+        Подготавливает API-запросы для получения полной информации о новых сообщениях.
+
+        Метод проверяет чаты по состоянию cache, определяет новые сообщения,
+        обновляет cache и формирует корутины запросов к GGSel API.
+
+        :param result:
+            Ответ от GGSel API в формате объекта, который хранит информацию о непрочитанных чатах
+
+        :param last_events (передается пустым и заполняется в данном методе!):
+            Множество email пользователей, чаты которых присутствуют
+            среди полученных событий. Заполняется внутри метода.
+
+        :param new_events (передается пустым и заполняется в данном методе!):
+            Список email пользователей, для которых обнаружены новые сообщения.
+            Заполняется внутри метода.
+
+        :return:
+            Кортеж из двух списков корутин:
+            - message_tasks — запросы на получение новых сообщений;
+            - order_tasks — запросы на получение информации о заказах.
+        """
+        cache_: ChatCache = self._cache
+        chats: list[ChatItem] = result.items
+
+        message_tasks: list[Coroutine] = []
+        order_tasks: list[Coroutine] = []
+
+        for chat in chats:
+            invoice_id: int = chat['id_i']
+            email: str = chat['email']
+            last_active: str = chat['last_message']
+
+            last_events.add(email)
+
+            if not cache_.get(email) or not cache_.value_equals(email, last_active):
+                logger.info(
+                    f"Обнаружено новое сообщение от [email: {email} | ID заказа: {invoice_id}], делаем запросы для получения данных")
+
+                cache_.add(email, last_active)
+                new_events.append(email)
+
+                message_tasks.append(
+                    self.api.api_v1.chats.list_messages(id_i=invoice_id, newer=True)
+                )
+                order_tasks.append(
+                    self.api.api_v1.orders.order_info(invoice_id=invoice_id)
                 )
 
-        return contexts
+        logger.debug(
+            f"Количество непрочитанный чатов {len(chats)}(+{len(message_tasks)})")
+
+        return message_tasks, order_tasks
 
     async def _dispatch(self, result: ApiResult):
         cache_: ChatCache = self._cache
 
         try:
             with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
-                chats: list[ChatItem] = result.items
-                tasks_messages = []
-                tasks_orders = []
-                last_events_keys = set()
+                last_events_emails = set()
+                new_events_emails = []
 
-                for chat in chats:
-                    id_i: int = chat['id_i']
-                    email: str = chat['email']
-                    last_active: str = chat['last_message']
+                message_tasks, order_tasks = self._prepare_new_chat_requests(
+                    result,
+                    last_events=last_events_emails,
+                    new_events=new_events_emails,
+                )
 
-                    last_events_keys.add(email)
+                messages, orders, products = await self._fetch_chat_context_data(message_tasks, order_tasks)
+                messages_contexts, retry_emails = self._build_message_contexts(
+                    new_events_emails, messages, orders, products,
+                )
 
-                    if not cache_.get(email) or not cache_.value_equals(email, last_active):
-                        logger.info(
-                            f"Обнаружено новое сообщение от [email: {email} | ID заказа: {id_i}], делаем запросы для получения данных")
+                for email in retry_emails:
+                    cache_.delete(email)
 
-                        cache_.add(email, last_active)
+                cache_.sync_state(last_events_emails)
 
-                        tasks_messages.append(
-                            self.api.api_v1.chats.list_messages(id_i=id_i, newer=True)
-                        )
-                        tasks_orders.append(
-                            self.api.api_v1.orders.order_info(invoice_id=id_i)
-                        )
-
-                logger.debug(
-                    f"Количество непрочитанный чатов {len(chats)}(+{len(tasks_messages)})")
-
-                messages, orders, products = await self._fetch_chat_context_data(tasks_messages, tasks_orders)
-                messages_contexts = self._build_message_contexts(messages, orders, products)
-
-                cache_.sync_state(last_events_keys)
-
-                for context in messages_contexts:
-                    for func, parameters in self._register_function:
-                        if context.contains(**parameters):
-                            func(context)
+                self._notify(messages_contexts)
         except AttributeError as e:
             logger.exception(f"Возникло исключение <{e}> | Аргумент <{e.name}> | Значение переменной <{e.obj}>", e)
 

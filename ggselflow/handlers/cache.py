@@ -65,7 +65,7 @@ class Cache:
         logger.debug(
             f"Значение `_state` до сброса: {self._state}")
 
-        self._state = self._state_backup
+        self._state = self._state_backup.copy()
 
         logger.debug(
             f"Значение `_state` было сброшено до `_state_backup` | Текущее значение `_state`: {self._state}")
@@ -78,12 +78,18 @@ class Cache:
         :param key: Ключ который нужно сохранить
         """
         logger.debug(
-            f"Значение бэкапа `_state_backup` <class: {self.__class__.__name__}> до обновления: {self._state_backup}")
+            f"BACKUP BEFORE | "
+            f"_state id={id(self._state)} value={self._state} | "
+            f"_backup id={id(self._state_backup)} value={self._state_backup}"
+        )
 
-        self._state_backup = self._state
+        self._state_backup = self._state.copy()
 
         logger.debug(
-            f"Произведен бэкап <class: {self.__class__.__name__}> | Текущие значения `_state_backup`: {self._state_backup}")
+            f"BACKUP AFTER | "
+            f"_state id={id(self._state)} value={self._state} | "
+            f"_backup id={id(self._state_backup)} value={self._state_backup}"
+        )
 
     def _add(self, key: Hashable, value: Any):
         self._state[key] = value
