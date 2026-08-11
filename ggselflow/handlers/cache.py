@@ -63,12 +63,18 @@ class Cache:
         из :py:attr:`Handler._state`.
         """
         logger.debug(
-            f"Значение `_state` до сброса: {self._state}")
+            f"RECOVER BEFORE | "
+            f"_state id={id(self._state)} value={self._state} | "
+            f"_backup id={id(self._state_backup)} value={self._state_backup}"
+        )
 
         self._state = self._state_backup.copy()
 
         logger.debug(
-            f"Значение `_state` было сброшено до `_state_backup` | Текущее значение `_state`: {self._state}")
+            f"RECOVER AFTER | "
+            f"_state id={id(self._state)} value={self._state} | "
+            f"_backup id={id(self._state_backup)} value={self._state_backup}"
+        )
 
     def backup_state(self):
         """
