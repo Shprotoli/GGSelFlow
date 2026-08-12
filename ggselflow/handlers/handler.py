@@ -1,18 +1,25 @@
 from abc import ABC, abstractmethod
 from asyncio import create_task, gather, Task
 from functools import partial
+from dataclasses import asdict
 from typing import Callable, Any, Iterable, Coroutine, NoReturn
 
 from ggsel_py import GgselApiMaster
 from ggsel_py.schemas.v1.info_order_object import InfoOrderObject
 from ggsel_py.schemas.v1.messages_object import MessagesObject
 from ggsel_py.schemas.v1.offer_object import OfferObject
+from ggsel_py.schemas.v1.unique_code_object import UniqueCodeObject
 from ggsel_py.tools.handlers import ApiResult
 
 from ggselflow.handlers.cache import Cache, ChatCache, OrderCache
 from ggselflow.other.logger.loggers import GLogger, TimeLogger
-from ggselflow.other.models.handler.message import MessageContext, MessageData, OrderData as MessageOrderData, \
-    ProductData
+from ggselflow.other.models.handler.message import (
+    MessageContext,
+    MessageData,
+    OrderData as MessageOrderData,
+    ProductData,
+    UniqueCodeData,
+)
 from ggselflow.other.models.handler.order import OrderContext, OrderData
 from ggselflow.other.models.api.item import ChatItem, InvoiceItem, ProductItem
 
@@ -32,6 +39,7 @@ class Handler(ABC):
         self._func_api = func_api
         self._args_api_func = args_api_func
 
+        self._success_iteration = 0
         self._register_function = []
 
         self.api = api_master
@@ -68,7 +76,7 @@ class Handler(ABC):
         for context in context:
             for func, parameters in self._register_function:
                 if context.contains(**parameters):
-                    func(context)
+                    create_task(func(context))
 
     async def _update(self):
         try:
@@ -150,12 +158,14 @@ class OrderHandler(Handler):
                     for order, invoice in zip(orders, product_ids)
                 )
 
-                self._notify(order_contexts)
+                if self._success_iteration:
+                    self._notify(order_contexts)
         except AttributeError as e:
             logger.exception(f"Возникло исключение <{e}> | Аргумент <{e.name}> | Значение переменной <{e.obj}>", e)
 
             cache_.recover()
         else:
+            self._success_iteration += 1
             if not cache_.state_and_backup_equals():
                 cache_.backup_state()
 
@@ -168,7 +178,7 @@ class ChatHandler(Handler):
             message_tasks: list[Coroutine],
             order_tasks: list[Coroutine],
             /,
-    ) -> tuple[list[MessagesObject], list[InfoOrderObject], list[OfferObject]]:
+    ) -> tuple[list[MessagesObject], list[InfoOrderObject], list[OfferObject], list[UniqueCodeObject]]:
         """
         Получает данные, необходимые для формирования контекста сообщений.
 
@@ -211,7 +221,14 @@ class ChatHandler(Handler):
             for order in orders
         ]
 
-        return messages, orders, order_products
+        check_unique_code = await gather(
+            *[
+                self.api.api_v1.orders.check_unique_code(order.content['name'])
+                for order in orders
+            ]
+        )
+
+        return messages, orders, order_products, check_unique_code
 
     def _build_message_contexts(
             self,
@@ -220,6 +237,7 @@ class ChatHandler(Handler):
             messages: list[MessagesObject],
             orders: list[InfoOrderObject],
             products: list[OfferObject],
+            check_unique_code: list[UniqueCodeObject],
     ) -> tuple[list[MessageContext], set[str]]:
         """
         Формирует контексты сообщений на основе полученных данных.
@@ -249,7 +267,7 @@ class ChatHandler(Handler):
         contexts: list[MessageContext] = []
         retry_emails = set()
 
-        for email, messages_obj, order_obj, product_obj in zip(emails, messages, orders, products):
+        for email, messages_obj, order_obj, product_obj, unique_code_obj in zip(emails, messages, orders, products, check_unique_code):
             try:
                 for message in messages_obj.messages:
                     contexts.append(
@@ -257,6 +275,7 @@ class ChatHandler(Handler):
                             message=MessageData.model_validate(message),
                             order=MessageOrderData.model_validate(order_obj.content),
                             product=ProductData.model_validate(product_obj.product),
+                            unique_code=UniqueCodeData.model_validate(asdict(unique_code_obj))
                         )
                     )
             except AttributeError:
@@ -335,9 +354,10 @@ class ChatHandler(Handler):
                     new_events=new_events_emails,
                 )
 
-                messages, orders, products = await self._fetch_chat_context_data(message_tasks, order_tasks)
+                messages, orders, products, check_unique_code = await self._fetch_chat_context_data(message_tasks,
+                                                                                                    order_tasks)
                 messages_contexts, retry_emails = self._build_message_contexts(
-                    new_events_emails, messages, orders, products,
+                    new_events_emails, messages, orders, products, check_unique_code,
                 )
 
                 for email in retry_emails:
@@ -345,11 +365,13 @@ class ChatHandler(Handler):
 
                 cache_.sync_state(last_events_emails)
 
-                self._notify(messages_contexts)
+                if self._success_iteration:
+                    self._notify(messages_contexts)
         except AttributeError as e:
             logger.exception(f"Возникло исключение <{e}> | Аргумент <{e.name}> | Значение переменной <{e.obj}>", e)
 
             cache_.recover()
         else:
+            self._success_iteration += 1 if not retry_emails else 0
             if not cache_.state_and_backup_equals():
                 cache_.backup_state()

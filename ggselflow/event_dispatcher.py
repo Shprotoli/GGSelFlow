@@ -2,14 +2,17 @@ from typing import Callable
 
 from ggsel_py import GgselApiMaster, AsyncGClient
 
+import ggselflow.globals as gg_globals
 from ggselflow.handlers.handler import Handler, ChatHandler, OrderHandler
-from ggselflow.handlers.cache import ChatCache
+from ggselflow.handlers.cache import ChatCache, OrderCache
 from ggselflow.other.logger.loggers import GLogger
 
 logger = GLogger(__name__)
 
 
 class EventDispatcher:
+    api: GgselApiMaster | None = None
+
     def __init__(
             self,
             api_key: str,
@@ -63,14 +66,16 @@ class EventDispatcher:
             {
                 "filter_new": True,
             },
-            self._api_master,
+            gg_globals.ggsel_api,
             ChatCache()
         )
         self._order_handler = OrderHandler(
             self._api_v1.orders.last_sales,
-            {},
-            self._api_master,
-            ChatCache()
+            {
+                "top": 25
+            },
+            gg_globals.ggsel_api,
+            OrderCache()
         )
 
     def _init_api(
@@ -80,6 +85,6 @@ class EventDispatcher:
     ):
         client = AsyncGClient(headers={"Authorization": api_key})
 
-        self._api_master = GgselApiMaster(api_key=api_key, token=token, client=client)
-        self._api_v1 = self._api_master.api_v1
-        self._api_v2 = self._api_master.api_v2
+        gg_globals.ggsel_api = GgselApiMaster(api_key=api_key, token=token, client=client)
+        self._api_v1 = gg_globals.ggsel_api.api_v1
+        self._api_v2 = gg_globals.ggsel_api.api_v2

@@ -1,6 +1,20 @@
-from datetime import datetime
-
+"""Содержит объекты данных, возвращаемые GGSelApi с использованием модуля ggsel_py, адаптированные под BaseSchema."""
 from ggselflow.other.models.base import BaseSchema
+
+
+class UniqueCodeState(BaseSchema):
+    state: int
+    date_check: str | None
+    date_delivery: str | None
+    date_confirmed: str | None
+    date_refuted: str | None
+
+
+class UniqueCodeOption(BaseSchema):
+    id: int
+    name: str
+    value: str
+    variant_id: int
 
 
 class BuyerInfo(BaseSchema):
@@ -13,14 +27,6 @@ class BuyerInfo(BaseSchema):
     whatsapp: str | None = None
     ip_address: str | None = None
     payment_aggregator: str | None = None
-
-
-class UniqueCodeState(BaseSchema):
-    state: int | None = None
-    date_check: datetime | None = None
-    date_delivery: datetime | None = None
-    date_confirmed: datetime | None = None
-    date_refuted: datetime | None = None
 
 
 class ProductImage(BaseSchema):

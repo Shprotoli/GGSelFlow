@@ -1,3 +1,9 @@
+"""
+Модели элементов списков, возвращаемых GGSel API
+
+Например, :class:`ChatItem` представляет отдельный элемент списка,
+возвращаемого методом :meth:`self._api_v1.chats.list_chats`.
+"""
 from datetime import datetime
 
 from pydantic import BaseModel
