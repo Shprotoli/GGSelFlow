@@ -1,9 +1,8 @@
 from typing import Any
 
 from pydantic import Field
-from ggsel_py.tools.handlers import ApiResult
 
-import ggselflow.globals as gg_globals
+from ggselflow.other.models.handler.context_interaction import InteractionMessage
 from ggselflow.other.models.api.ggsel_api import UniqueCodeState, UniqueCodeOption
 from ggselflow.other.models.api.ggsel_api import BuyerInfo, ProductImage
 from ggselflow.other.models.base import BaseSchema
@@ -77,14 +76,11 @@ class UniqueCodeData(BaseSchema):
     options: list[UniqueCodeOption] = Field(default_factory=list)
 
 
-class MessageContext(BaseSchema):
+class MessageContext(BaseSchema, InteractionMessage):
     message: MessageData
     order: OrderData
     product: ProductData
     unique_code: UniqueCodeData
 
-    async def answer(self, message: str) -> ApiResult:
-        invoice_id = self.unique_code.invoice_id
-        response: ApiResult = await gg_globals.ggsel_api.api_v1.chats.create_message_without_file(invoice_id, message)
-
-        return response
+    @property
+    def invoice_id(self) -> int: return self.unique_code.invoice_id

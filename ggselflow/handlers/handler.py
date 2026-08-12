@@ -267,7 +267,8 @@ class ChatHandler(Handler):
         contexts: list[MessageContext] = []
         retry_emails = set()
 
-        for email, messages_obj, order_obj, product_obj, unique_code_obj in zip(emails, messages, orders, products, check_unique_code):
+        for email, messages_obj, order_obj, product_obj, unique_code_obj in zip(emails, messages, orders, products,
+                                                                                check_unique_code):
             try:
                 for message in messages_obj.messages:
                     contexts.append(
@@ -278,7 +279,7 @@ class ChatHandler(Handler):
                             unique_code=UniqueCodeData.model_validate(asdict(unique_code_obj))
                         )
                     )
-            except AttributeError:
+            except (AttributeError, KeyError):
                 retry_emails.add(email)
                 logger.warning(f"Чат пользователя {email} не был корректно получен от GGSel API, вызвано исключение")
 
