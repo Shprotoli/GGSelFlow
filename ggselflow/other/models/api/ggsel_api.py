@@ -30,6 +30,6 @@ class BuyerInfo(BaseSchema):
 
 
 class ProductImage(BaseSchema):
-    url: str
+    url: str | None = None
     width: int | None = None
     height: int | None = None

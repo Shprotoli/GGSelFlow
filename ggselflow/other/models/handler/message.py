@@ -35,7 +35,7 @@ class ProductData(BaseSchema):
 
     prices: dict[str, Any] = Field(default_factory=dict)
 
-    preview_imgs: list[ProductImage] = Field(default_factory=list)
+    preview_imgs: list[ProductImage] | None = Field(default_factory=list)
 
     category_id: int | None = None
 
@@ -83,4 +83,10 @@ class MessageContext(BaseSchema, InteractionMessage):
     unique_code: UniqueCodeData
 
     @property
-    def invoice_id(self) -> int: return self.unique_code.invoice_id
+    def chat_id(self) -> int: return self.unique_code.invoice_id
+
+    @property
+    def product_id(self) -> int: return self.unique_code.product_id
+
+    @property
+    def text(self) -> str: return self.message.text

@@ -1,7 +1,9 @@
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
+from ggsel_py import GgselApiMaster
 
+import ggselflow.globals as globals
 from ggselflow.other.tool.models.contains import contains
 
 
@@ -10,6 +12,9 @@ class BaseSchema(BaseModel):
         extra="ignore",
         populate_by_name=True,
     )
+
+    @property
+    def ctx_api(self) -> GgselApiMaster: return globals.ggsel_api
 
     def contains(
             self,

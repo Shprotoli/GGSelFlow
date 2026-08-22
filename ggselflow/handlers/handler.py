@@ -117,7 +117,7 @@ class OrderHandler(Handler):
             - order_tasks — запросы на получение информации о новых заказах.
         """
         cache_: OrderCache = self._cache
-        sales: list[InvoiceItem] = result.sales
+        sales: list[dict | InvoiceItem] = result.sales
 
         for sale in sales:
             invoice_id: int = sale['invoice_id']
@@ -310,7 +310,7 @@ class ChatHandler(Handler):
             - order_tasks — запросы на получение информации о заказах.
         """
         cache_: ChatCache = self._cache
-        chats: list[ChatItem] = result.items
+        chats: list[dict | ChatItem] = result.items
 
         message_tasks: list[Coroutine] = []
         order_tasks: list[Coroutine] = []
