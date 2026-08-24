@@ -3,8 +3,8 @@ from typing import Any
 from pydantic import Field
 
 from ggselflow.other.models.handler.context_interaction import InteractionMessage
-from ggselflow.other.models.api.ggsel_api import UniqueCodeState, UniqueCodeOption
-from ggselflow.other.models.api.ggsel_api import BuyerInfo, ProductImage
+from ggselflow.other.models.api.ggsel import UniqueCodeState, UniqueCodeOption
+from ggselflow.other.models.api.ggsel import BuyerInfo, ProductImage
 from ggselflow.other.models.base import BaseSchema
 
 

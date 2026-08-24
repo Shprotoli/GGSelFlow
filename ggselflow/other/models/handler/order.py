@@ -2,9 +2,9 @@ from typing import Any
 from datetime import datetime
 
 from pydantic import Field
-from ggselflow.other.models.api.ggsel_api import UniqueCodeState
+from ggselflow.other.models.api.ggsel import UniqueCodeState
 
-from ggselflow.other.models.api.ggsel_api import BuyerInfo
+from ggselflow.other.models.api.ggsel import BuyerInfo
 from ggselflow.other.models.api.item import ProductItem
 from ggselflow.other.models.base import BaseSchema
 

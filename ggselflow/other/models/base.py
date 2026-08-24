@@ -3,8 +3,8 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 from ggsel_py import GgselApiMaster
 
-import ggselflow.globals as globals
-from ggselflow.other.tool.models.contains import contains
+import ggselflow.globals as gg_globals
+from ggselflow.other.tool.models.compare.contains import contains
 
 
 class BaseSchema(BaseModel):
@@ -14,7 +14,7 @@ class BaseSchema(BaseModel):
     )
 
     @property
-    def ctx_api(self) -> GgselApiMaster: return globals.ggsel_api
+    def ctx_api(self) -> GgselApiMaster: return gg_globals.ggsel_api
 
     def contains(
             self,

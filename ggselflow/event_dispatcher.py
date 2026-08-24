@@ -3,7 +3,7 @@ from typing import Callable
 from ggsel_py import GgselApiMaster, AsyncGClient
 
 import ggselflow.globals as gg_globals
-from ggselflow.handlers.handler import Handler, ChatHandler, OrderHandler
+from ggselflow.handlers import Handler, ChatHandler, OrderHandler
 from ggselflow.handlers.cache import ChatCache, OrderCache
 from ggselflow.other.logger.loggers import GLogger
 
