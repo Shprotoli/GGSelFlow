@@ -203,6 +203,7 @@ class ChatHandler(Handler):
                 last_events_emails = set()
                 new_events_emails = []
 
+                # Внутри функции меняется `last_events_emails` и `new_events_emails`!!!
                 message_tasks, order_tasks = self._prepare_new_chat_requests(
                     result,
                     last_events=last_events_emails,

@@ -21,7 +21,7 @@ class OrderHandler(Handler):
             result: ApiResult,
             product_ids: EmptyList[ProductItem],
             order_tasks: EmptyList[ApiResult]
-    ) -> tuple[list[ProductItem], list[Coroutine]]:
+    ) -> None:
         """
         Подготавливает API-запросы для получения полной информации о новых заказах.
 
@@ -66,8 +66,6 @@ class OrderHandler(Handler):
         logger.debug(
             f"Количество новых заказов {len(order_tasks)}")
 
-        return product_ids, order_tasks
-
     async def _dispatch(self, result: ApiResult):
         cache_: OrderCache = self._cache
 
@@ -76,6 +74,7 @@ class OrderHandler(Handler):
                 product_ids = []
                 order_tasks = []
 
+                # Внутри функции меняется `product_ids` и `order_tasks`!!!
                 self._prepare_new_order_requests(result, product_ids=product_ids, order_tasks=order_tasks)
 
                 orders = await gather(*order_tasks)
