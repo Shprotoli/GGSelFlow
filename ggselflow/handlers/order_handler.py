@@ -50,7 +50,7 @@ class OrderHandler(Handler):
             invoice_id: int = sale['invoice_id']
             date_sale: str = sale['date']
 
-            product_ids.append(sale['product'])
+            # product_ids.append(sale['product']) # Перенесено в скоп условия
 
             if not cache_.get(invoice_id) or not cache_.value_equals(invoice_id, date_sale):
                 logger.info(
@@ -58,9 +58,8 @@ class OrderHandler(Handler):
 
                 cache_.add(invoice_id, date_sale)
 
-                order_tasks.append(
-                    self.api.api_v1.orders.order_info(invoice_id=invoice_id)
-                )
+                product_ids.append(sale['product'])
+                order_tasks.append(self.api.api_v1.orders.order_info(invoice_id=invoice_id))
 
         logger.debug(
             f"Количество новых заказов {len(order_tasks)}")
@@ -70,6 +69,8 @@ class OrderHandler(Handler):
 
         try:
             with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
+                # TODO: Сделать обработку корректно полученных ответов и исключение из кэша ответов с ошибкой.
+                #  Т.е так же как реализовано в `ChatHandler`
                 product_ids = []
                 order_tasks = []
 
