@@ -2,9 +2,8 @@ from typing import Any
 
 from pydantic import Field
 
-from ggselflow.other.models.handler.context_interaction import InteractionMessage
-from ggselflow.other.models.api.ggsel import UniqueCodeState, UniqueCodeOption
-from ggselflow.other.models.api.ggsel import BuyerInfo, ProductImage
+from ggselflow.other.models.api.ggsel import UniqueCodeStateData, UniqueCodeOptionData
+from ggselflow.other.models.api.ggsel import BuyerInfoData, ProductImageData
 from ggselflow.other.models.base import BaseSchema
 
 
@@ -23,7 +22,7 @@ class OrderData(BaseSchema):
     date_pay: str
 
     options: list[dict[str, Any]] = Field(default_factory=list)
-    buyer_info: BuyerInfo
+    buyer_info: BuyerInfoData
 
 
 class ProductData(BaseSchema):
@@ -35,7 +34,7 @@ class ProductData(BaseSchema):
 
     prices: dict[str, Any] = Field(default_factory=dict)
 
-    preview_imgs: list[ProductImage] | None = Field(default_factory=list)
+    preview_imgs: list[ProductImageData] | None = Field(default_factory=list)
 
     category_id: int | None = None
 
@@ -72,21 +71,5 @@ class UniqueCodeData(BaseSchema):
     agent_id: int | None = None
     agent_percent: float | None = None
 
-    unique_code_state: UniqueCodeState
-    options: list[UniqueCodeOption] = Field(default_factory=list)
-
-
-class MessageContext(BaseSchema, InteractionMessage):
-    message: MessageData
-    order: OrderData
-    product: ProductData
-    unique_code: UniqueCodeData
-
-    @property
-    def chat_id(self) -> int: return self.unique_code.invoice_id
-
-    @property
-    def product_id(self) -> int: return self.unique_code.product_id
-
-    @property
-    def text(self) -> str: return self.message.text
+    unique_code_state: UniqueCodeStateData
+    options: list[UniqueCodeOptionData] = Field(default_factory=list)

@@ -8,18 +8,17 @@ from ggsel_py.schemas.v1.offer_object import OfferObject
 from ggsel_py.schemas.v1.unique_code_object import UniqueCodeObject
 from ggsel_py.tools.handlers import ApiResult
 
-from ggselflow.other.typing import EmptySet, EmptyList
+from ggselflow.other.typing import EmptySet, EmptyList, ChatItem
 from ggselflow.handlers.handler import Handler
 from ggselflow.handlers.cache import ChatCache
 from ggselflow.other.logger.loggers import GLogger, TimeLogger
+from ggselflow.other.models.handler.context.message import MessageContext
 from ggselflow.other.models.handler.message import (
-    MessageContext,
     MessageData,
     OrderData as MessageOrderData,
     ProductData,
     UniqueCodeData,
 )
-from ggselflow.other.models.api.item import ChatItem
 
 logger = GLogger(__name__)
 
@@ -210,8 +209,10 @@ class ChatHandler(Handler):
                     new_events=new_events_emails,
                 )
 
-                messages, orders, products, check_unique_code = await self._fetch_chat_context_data(message_tasks,
-                                                                                                    order_tasks)
+                messages, orders, products, check_unique_code = await self._fetch_chat_context_data(
+                    message_tasks,
+                    order_tasks
+                )
                 messages_contexts, retry_emails = self._build_message_contexts(
                     new_events_emails, messages, orders, products, check_unique_code,
                 )

@@ -1,17 +1,16 @@
 from asyncio import gather
-from typing import Coroutine
 
 from ggsel_py.tools.handlers import ApiResult
 
-from ggselflow.other.typing import EmptyList
+from ggselflow.other.typing import EmptyList, InvoiceItem, ProductItem
 from ggselflow.other.logger.loggers import GLogger, TimeLogger
 from ggselflow.handlers.cache import OrderCache
 from ggselflow.handlers.handler import Handler
-from ggselflow.other.models.handler.order import OrderContext, OrderData
-from ggselflow.other.models.api.item import InvoiceItem, ProductItem
-
+from ggselflow.other.models.handler.order import OrderData, ProductData
+from ggselflow.other.models import OrderContext
 
 logger = GLogger(__name__)
+
 
 class OrderHandler(Handler):
     HANDLER_TITLE = "order"
@@ -79,11 +78,13 @@ class OrderHandler(Handler):
 
                 orders = await gather(*order_tasks)
 
-                order_contexts = (
-                    OrderContext(order=OrderData.model_validate(order.content),
-                                 product=ProductItem.model_validate(invoice))
+                order_contexts = [
+                    OrderContext(
+                        order=OrderData.model_validate(order.content),
+                        product=ProductData.model_validate(invoice),
+                    )
                     for order, invoice in zip(orders, product_ids)
-                )
+                ]
 
                 if self._success_iteration:
                     self._notify(order_contexts)

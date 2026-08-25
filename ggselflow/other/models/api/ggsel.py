@@ -2,7 +2,7 @@
 from ggselflow.other.models.base import BaseSchema
 
 
-class UniqueCodeState(BaseSchema):
+class UniqueCodeStateData(BaseSchema):
     state: int
     date_check: str | None
     date_delivery: str | None
@@ -10,14 +10,14 @@ class UniqueCodeState(BaseSchema):
     date_refuted: str | None
 
 
-class UniqueCodeOption(BaseSchema):
+class UniqueCodeOptionData(BaseSchema):
     id: int
     name: str
     value: str
     variant_id: int
 
 
-class BuyerInfo(BaseSchema):
+class BuyerInfoData(BaseSchema):
     payment_method: str | None = None
 
     account: str | None = None
@@ -29,7 +29,7 @@ class BuyerInfo(BaseSchema):
     payment_aggregator: str | None = None
 
 
-class ProductImage(BaseSchema):
+class ProductImageData(BaseSchema):
     url: str | None = None
     width: int | None = None
     height: int | None = None
