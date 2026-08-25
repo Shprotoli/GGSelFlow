@@ -6,8 +6,6 @@
 """
 from typing import TypedDict
 
-from ggselflow.other.models.handler.order import ProductData
-
 
 class ChatItem(TypedDict):
     id_i: int
@@ -30,4 +28,4 @@ class ProductItem(TypedDict):
 class InvoiceItem(TypedDict):
     invoice_id: int
     date: str
-    product: ProductItem | ProductData
+    product: ProductItem
