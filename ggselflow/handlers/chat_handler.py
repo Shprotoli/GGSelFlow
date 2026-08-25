@@ -120,8 +120,13 @@ class ChatHandler(Handler):
         contexts: list[MessageContext] = []
         retry_emails = set()
 
-        for email, messages_obj, order_obj, product_obj, unique_code_obj in zip(emails, messages, orders, products,
-                                                                                check_unique_code):
+        for email, messages_obj, order_obj, product_obj, unique_code_obj in zip(
+                emails,
+                messages,
+                orders,
+                products,
+                check_unique_code
+        ):
             try:
                 for message in messages_obj.messages:
                     contexts.append(
