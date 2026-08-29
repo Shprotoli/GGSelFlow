@@ -1,14 +1,11 @@
-from asyncio import gather
-
 from ggsel_py.tools.handlers import ApiResult
 
 from ggselflow.other.typing import EmptyList, InvoiceItem
 from ggselflow.other.logger.loggers import GLogger, TimeLogger
 from ggselflow.handlers.cache import OrderCache
 from ggselflow.handlers.handler import Handler
-from ggselflow.other.models.handler.order import OrderData, ProductData
 from ggselflow.other.models import OrderHandlerResult
-from ggselflow.other.models.handler.order import InvoiceData
+from ggselflow.other.models.api import InvoiceData
 
 logger = GLogger(__name__)
 

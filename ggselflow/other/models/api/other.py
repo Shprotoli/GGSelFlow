@@ -10,13 +10,6 @@ class UniqueCodeStateData(BaseSchema):
     date_refuted: str | None
 
 
-class UniqueCodeOptionData(BaseSchema):
-    id: int
-    name: str
-    value: str
-    variant_id: int
-
-
 class BuyerInfoData(BaseSchema):
     payment_method: str | None = None
 
