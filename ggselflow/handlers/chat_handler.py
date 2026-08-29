@@ -12,7 +12,7 @@ from ggselflow.other.typing import EmptySet, EmptyList, ChatItem
 from ggselflow.handlers.handler import Handler
 from ggselflow.handlers.cache import ChatCache
 from ggselflow.other.logger.loggers import GLogger, TimeLogger
-from ggselflow.other.models.handler.context.message import MessageContext
+from ggselflow.other.models.handler.message__ import MessageContext
 from ggselflow.other.models.handler.message import (
     MessageData,
     OrderData as MessageOrderData,

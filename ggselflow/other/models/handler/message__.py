@@ -1,6 +1,6 @@
 from ggselflow.other.models.base import BaseSchema
 from ggselflow.other.models.handler.message import MessageData, OrderData, ProductData, UniqueCodeData
-from ggselflow.other.models.handler.context.context_interaction import InteractionMessage
+from ggselflow.other.models.handler.context_interaction import InteractionMessage
 
 
 class MessageContext(BaseSchema, InteractionMessage):

@@ -17,6 +17,12 @@ class ProductData(BaseSchema):
     price_uah: float | None
 
 
+class InvoiceData(BaseSchema):
+    invoice_id: int
+    date: str
+    product: ProductData
+
+
 class FeedbackData(BaseSchema):
     deleted: bool | None = None
     feedback: str | None = None
