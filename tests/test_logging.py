@@ -1,0 +1,146 @@
+from unittest.mock import Mock
+
+import pytest
+
+from ggselflow.other.logger import config
+from ggselflow.other.logger.loggers import GLogger, TimeLogger
+import ggselflow.other.logger.loggers as module
+from tests.helpers import async_test
+
+
+@pytest.mark.parametrize("level", ["debug", "info", "warning", "error", "critical"])
+def test_logger_levels(level):
+    """
+    Что тестирует:
+        Делегирование каждого публичного уровня GLogger базовому logging.Logger.
+    Порядок действий:
+        Подменяет внутренний логгер mock-объектом и вызывает выбранный уровень.
+    Ожидаемый результат:
+        Передаётся форматированное сообщение с исходным stacklevel.
+    Что предотвращает:
+        Потерю уровня лога или неверное оформление диагностического сообщения.
+    """
+    logger = GLogger("module")
+    logger._logger = Mock()
+    getattr(logger, level)("message")
+    getattr(logger._logger, level).assert_called_once_with("[GLogger | module]: message", stacklevel=3)
+
+
+@pytest.mark.parametrize("full", [True, False])
+@pytest.mark.parametrize("raised", [True, False])
+def test_exception_without_active_except(full, raised, monkeypatch):
+    """
+    Что тестирует:
+        Формирование GLogger.exception внутри и вне активного блока except.
+    Порядок действий:
+        Создаёт ValueError, настраивает FULL_EXCEPTION_LOG и передаёт исключение логгеру.
+    Ожидаемый результат:
+        Сохраняется stacklevel, а exc_info соответствует выбранной конфигурации.
+    Что предотвращает:
+        Падение логирования, когда у исключения отсутствует traceback.
+    """
+    logger = GLogger("module")
+    logger._logger = Mock()
+    error = ValueError("detail")
+    if raised:
+        try:
+            raise error
+        except ValueError:
+            pass
+    monkeypatch.setattr(config, "FULL_EXCEPTION_LOG", full)
+    logger.exception("failed", error, stacklevel=8)
+    kwargs = logger._logger.error.call_args.kwargs
+    assert kwargs["stacklevel"] == 8
+    assert kwargs["exc_info"] == ((ValueError, error, error.__traceback__) if full else None)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_timer_starts_at_enter_and_can_be_reused(enabled, monkeypatch):
+    """
+    Что тестирует:
+        Измерение TimeLogger при входе в блок и повторное использование экземпляра.
+    Порядок действий:
+        Подменяет часы, дважды использует один timer и создаёт его клон.
+    Ожидаемый результат:
+        Время записывается только при включённой конфигурации, клон является новым объектом.
+    Что предотвращает:
+        Измерение времени до входа в блок и утечку состояния между вызовами.
+    """
+    clock = Mock(side_effect=[10, 12, 20, 23] if enabled else [10, 20])
+    monkeypatch.setattr(module, "perf_counter", clock)
+    monkeypatch.setattr(config, "ENABLE_TIME_LOGGER", enabled)
+    timer = TimeLogger("work")
+    timer._log_elapsed = Mock()
+    clock.assert_not_called()
+    with timer as active:
+        assert active is timer
+    with timer:
+        pass
+    assert timer._log_elapsed.call_count == (2 if enabled else 0)
+    if enabled:
+        assert [c.args[0] for c in timer._log_elapsed.call_args_list] == [2, 3]
+    clone = timer._recreate_cm()
+    assert clone is not timer
+    assert clone._title == timer._title
+
+
+@pytest.mark.parametrize("elapsed,warnings", [(1, 0), (9.5, 1), (11, 1)])
+def test_timer_thresholds(elapsed, warnings):
+    """
+    Что тестирует:
+        Пороговые предупреждения TimeLogger.
+    Порядок действий:
+        Передаёт время ниже запаса, в запасе и выше лимита.
+    Ожидаемый результат:
+        Info создаётся всегда, warning — только при достижении запаса или лимита.
+    Что предотвращает:
+        Ложные предупреждения и пропуск превышения времени.
+    """
+    timer = TimeLogger("work", limit_time=10, time_margin=1)
+    timer.info, timer.warning = Mock(), Mock()
+    timer._log_elapsed(elapsed)
+    timer.info.assert_called_once()
+    assert timer.warning.call_count == warnings
+
+
+def test_timer_does_not_suppress_errors():
+    """
+    Что тестирует:
+        Поведение TimeLogger при исключении внутри контекстного блока.
+    Порядок действий:
+        Вызывает RuntimeError внутри with TimeLogger.
+    Ожидаемый результат:
+        RuntimeError доходит до вызывающего кода.
+    Что предотвращает:
+        Скрытие ошибок бизнес-логики диагностическим контекстным менеджером.
+    """
+    with pytest.raises(RuntimeError):
+        with TimeLogger("failure"):
+            raise RuntimeError()
+
+
+@async_test
+async def test_timer_decorates_sync_and_async(monkeypatch):
+    """
+    Что тестирует:
+        Декорирование синхронной и асинхронной функций TimeLogger.
+    Порядок действий:
+        Декорирует две функции, вызывает их и считает обращения к измерению.
+    Ожидаемый результат:
+        Функции возвращают исходные значения, измерение выполняется для каждого вызова.
+    Что предотвращает:
+        Поломку результата, имени или ожидания корутины при декорировании.
+    """
+    monkeypatch.setattr(config, "ENABLE_TIME_LOGGER", True)
+    elapsed = Mock()
+    monkeypatch.setattr(TimeLogger, "_log_elapsed", elapsed)
+    @TimeLogger("sync")
+    def sync(value):
+        return value + 1
+    @TimeLogger("async")
+    async def asynchronous(value):
+        return value + 2
+    assert sync(1) == 2
+    assert await asynchronous(1) == 3
+    assert elapsed.call_count == 2
+    assert asynchronous.__name__ == "asynchronous"

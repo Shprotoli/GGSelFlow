@@ -2,3 +2,6 @@ pydantic==2.13.4
 httpx==0.28.1
 aiolimiter==1.2.1
 colorlog==6.12.0
+requests==2.34.2
+
+# ggsel_py подключается отдельно из исходного репозитория (см. README.md).
