@@ -47,15 +47,15 @@ class Cache:
         Например, если до вызова :py:meth:`Handler._dispatch` состояние экземпляра
         класса :py:class:`Handler` (или его подкласса) было::
 
-            {"email_1": obj, "email_2": obj}
+            {"key_1": obj, "key_2": obj}
 
         а после вызова метода стало::
 
-            {"email_2": new_obj, "email_3": obj}
+            {"key_2": new_obj, "key_3": obj}
 
         то после вызова :py:meth:`recover` состояние снова будет равно::
 
-            {"email_1": obj, "email_2": obj}
+            {"key_1": obj, "key_2": obj}
 
 
         Для каждого измененного ключа восстанавливается его предыдущее значение.
@@ -102,10 +102,11 @@ class Cache:
 
 
 class ChatCache(Cache):
-    def add(self, email: str, last_active: str):
-        self._add(email, last_active)
+    def add(self, invoice_id: int, last_active: str):
+        """Сохраняет маркер чата по уникальному ID заказа."""
+        self._add(invoice_id, last_active)
 
-    def sync_state(self, last_events_keys: set):
+    def sync_state(self, last_events_keys: set[int]):
         """
         Удаляет из :py:attr:`Handler._state` ключи, которые больше не являются
         актуальными и не должны храниться в кеше.
@@ -116,24 +117,24 @@ class ChatCache(Cache):
         Например, если :py:attr:`Handler._state` содержит::
 
             {
-                "email_1": obj,
-                "email_2": obj,
-                "email_3": obj,
-                "email_4": obj,
+                101: obj,
+                102: obj,
+                103: obj,
+                104: obj,
             }
 
         и в аргумент `last_events_keys` передано::
 
             {
-                "email_1",
-                "email_3",
+                101,
+                103,
             }
 
         то после выполнения метода :py:attr:`Handler._state` будет содержать::
 
             {
-                "email_1": obj,
-                "email_3": obj,
+                101: obj,
+                103: obj,
             }
 
 

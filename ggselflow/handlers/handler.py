@@ -64,6 +64,31 @@ class Handler(ABC):
                 if context.contains(**parameters):
                     create_task(func(context))
 
+    @property
+    def is_warmed_up(self) -> bool:
+        """Возвращает ``True`` после первой успешной итерации обработчика."""
+        return bool(self._success_iteration)
+
+    def _finish_iteration(self, increment: int = 1):
+        """Фиксирует успешную итерацию и сохраняет изменённое состояние кэша."""
+        self._success_iteration += increment
+
+        if not self._cache.state_and_backup_equals():
+            self._cache.backup_state()
+
+    def _recover_after_attribute_error(
+            self,
+            error: AttributeError,
+            logger_instance: GLogger,
+    ):
+        """Логирует ошибку разбора ответа и восстанавливает кэш."""
+        logger_instance.exception(
+            f"Возникло исключение <{error}> | "
+            f"Аргумент <{error.name}> | Значение переменной <{error.obj}>",
+            error,
+        )
+        self._cache.recover()
+
     async def _update(self):
         try:
             return await self._func_api(**self._args_api_func)

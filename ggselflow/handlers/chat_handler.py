@@ -19,20 +19,19 @@ class ChatHandler(Handler):
 
     def _build_message_contexts(
             self,
-            emails: list[str],
+            invoice_ids: list[int],
 
             chats: list[ChatData],
             messages: list[MessagesObject],
-    ) -> tuple[list[MessageHandlerResult], set[str]]:
+    ) -> tuple[list[MessageHandlerResult], set[int]]:
         """
         Формирует контексты сообщений на основе полученных данных.
 
         Метод объединяет сообщения, заказы и информацию о продуктах,
         валидирует полученные данные и создаёт объекты MessageHandlerResult.
 
-        :param emails:
-            Список email пользователей, соответствующий полученным сообщениям,
-            заказам и продуктам.
+        :param invoice_ids:
+            Список уникальных ID заказов, соответствующий полученным сообщениям.
 
         :param messages:
             Список объектов с сообщениями пользователей.
@@ -40,14 +39,14 @@ class ChatHandler(Handler):
         :return:
             Кортеж из двух значений:
             - contexts — список сформированных контекстов сообщений;
-            - retry_emails — множество email пользователей, для которых
+            - retry_invoice_ids — множество ID заказов, для которых
               не удалось корректно сформировать контекст.
         """
         contexts: list[MessageHandlerResult] = []
-        retry_emails = set()
+        retry_invoice_ids = set()
 
-        for email, messages_obj in zip(
-                emails,
+        for invoice_id, messages_obj in zip(
+                invoice_ids,
                 messages,
         ):
             try:
@@ -59,12 +58,14 @@ class ChatHandler(Handler):
                         )
                     )
             except (AttributeError, KeyError):
-                retry_emails.add(email)
-                logger.warning(f"Чат пользователя {email} не был корректно получен от GGSel API, вызвано исключение")
+                retry_invoice_ids.add(invoice_id)
+                logger.warning(
+                    f"Чат заказа {invoice_id} не был корректно получен от GGSel API, вызвано исключение"
+                )
 
-        return contexts, retry_emails
+        return contexts, retry_invoice_ids
 
-    def _prepare_new_chat_requests(self, result: ApiResult, last_events: EmptySet[str], new_events: EmptyList[str]) \
+    def _prepare_new_chat_requests(self, result: ApiResult, last_events: EmptySet[int], new_events: EmptyList[int]) \
             -> tuple[list[ChatData], list[Coroutine]]:
         """
         Подготавливает API-запросы для получения полной информации о новых сообщениях.
@@ -76,17 +77,17 @@ class ChatHandler(Handler):
             Ответ от GGSel API в формате объекта, который хранит информацию о непрочитанных чатах
 
         :param last_events (передается пустым и заполняется в данном методе!):
-            Множество email пользователей, чаты которых присутствуют
+            Множество уникальных ID заказов, чаты которых присутствуют
             среди полученных событий. Заполняется внутри метода.
 
         :param new_events (передается пустым и заполняется в данном методе!):
-            Список email пользователей, для которых обнаружены новые сообщения.
+            Список уникальных ID заказов, для которых обнаружены новые сообщения.
             Заполняется внутри метода.
 
         :return:
-            Кортеж из двух списков корутин:
+            Кортеж из данных чатов и списка корутин:
             - messages_tasks — запросы на получение новых сообщений;
-            - order_tasks — запросы на получение информации о заказах.
+            - chats_info — данные чатов, соответствующие этим запросам.
         """
         cache_: ChatCache = self._cache
         chats: list[ChatItem] = result.items
@@ -96,17 +97,16 @@ class ChatHandler(Handler):
 
         for chat in chats:
             invoice_id: int = chat['id_i']
-            email: str = chat['email']
             last_active: str = chat['last_message']
 
-            last_events.add(email)
+            last_events.add(invoice_id)
 
-            if not cache_.get(email) or not cache_.value_equals(email, last_active):
+            if not cache_.get(invoice_id) or not cache_.value_equals(invoice_id, last_active):
                 logger.info(
-                    f"Обнаружено новое сообщение от [email: {email} | ID заказа: {invoice_id}], делаем запросы для получения данных")
+                    f"Обнаружено новое сообщение [ID заказа: {invoice_id}], делаем запросы для получения данных")
 
-                cache_.add(email, last_active)
-                new_events.append(email)
+                cache_.add(invoice_id, last_active)
+                new_events.append(invoice_id)
 
                 chats_info.append(chat)
                 messages_tasks.append(
@@ -123,33 +123,29 @@ class ChatHandler(Handler):
 
         try:
             with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
-                last_events_emails = set()
-                new_events_emails = []
+                last_events_invoice_ids = set()
+                new_events_invoice_ids = []
 
-                # Внутри функции меняется `last_events_emails` и `new_events_emails`!!!
+                # Внутри функции меняется `last_events_invoice_ids` и `new_events_invoice_ids`!!!
                 chats_info, messages_tasks = self._prepare_new_chat_requests(
                     result,
-                    last_events=last_events_emails,
-                    new_events=new_events_emails,
+                    last_events=last_events_invoice_ids,
+                    new_events=new_events_invoice_ids,
                 )
 
                 messages = await gather(*messages_tasks)
-                messages_contexts, retry_emails = self._build_message_contexts(
-                    new_events_emails, chats_info, messages,
+                messages_contexts, retry_invoice_ids = self._build_message_contexts(
+                    new_events_invoice_ids, chats_info, messages,
                 )
 
-                for email in retry_emails:
-                    cache_.delete(email)
+                for invoice_id in retry_invoice_ids:
+                    cache_.delete(invoice_id)
 
-                cache_.sync_state(last_events_emails)
+                cache_.sync_state(last_events_invoice_ids)
 
-                if self._success_iteration:
+                if self.is_warmed_up:
                     self._notify(messages_contexts)
-        except AttributeError as e:
-            logger.exception(f"Возникло исключение <{e}> | Аргумент <{e.name}> | Значение переменной <{e.obj}>", e)
-
-            cache_.recover()
+        except AttributeError as error:
+            self._recover_after_attribute_error(error, logger)
         else:
-            self._success_iteration += 1 if not retry_emails else 0
-            if not cache_.state_and_backup_equals():
-                cache_.backup_state()
+            self._finish_iteration(increment=0 if retry_invoice_ids else 1)

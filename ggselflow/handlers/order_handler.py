@@ -13,32 +13,22 @@ logger = GLogger(__name__)
 class OrderHandler(Handler):
     HANDLER_TITLE = "order"
 
-    def _prepare_new_order_requests(
+    def _collect_new_sales(
             self,
             result: ApiResult,
             results_api: EmptyList[InvoiceItem],
     ) -> None:
         """
-        Подготавливает API-запросы для получения полной информации о новых заказах.
+        Собирает новые заказы и обновляет кэш их маркеров.
 
-        Метод проверяет заказы по состоянию cache, определяет новые заказы,
-        обновляет cache и формирует корутины запросов к GGSel API.
+        Метод проверяет продажи по состоянию cache и добавляет новые элементы
+        в переданный пустой список. Дополнительные API-запросы не выполняются.
 
         :param result:
             Результат запроса с информацией о продажах.
 
-        :param products (передается пустым и заполняется в данном методе!):
-            Список ID продуктов, связанных с полученными заказами.
-            Заполняется внутри метода.
-
-        :param order_tasks (передается пустым и заполняется в данном методе!):
-            Список корутин запросов для получения информации о новых заказах.
-            Заполняется внутри метода.
-
-        :return:
-            Кортеж из двух списков:
-            - products — ID продуктов полученных заказов;
-            - order_tasks — запросы на получение информации о новых заказах.
+        :param results_api:
+            Пустой список, который метод заполняет новыми продажами.
         """
         cache_: OrderCache = self._cache
         sales: list[InvoiceItem] = result.sales
@@ -46,8 +36,6 @@ class OrderHandler(Handler):
         for sale in sales:
             invoice_id: int = sale['invoice_id']
             date_sale: str = sale['date']
-
-            # products.append(sale['product']) # Перенесено в скоп условия
 
             if not cache_.get(invoice_id) or not cache_.value_equals(invoice_id, date_sale):
                 logger.info(
@@ -65,26 +53,21 @@ class OrderHandler(Handler):
 
         try:
             with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
-                # TODO: Сделать обработку корректно полученных ответов и исключение из кэша ответов с ошибкой.
-                #  Т.е так же как реализовано в `ChatHandler`
                 results_api: list[InvoiceItem] = []
 
                 # Внутри функции меняется `results_api`!!!
-                self._prepare_new_order_requests(result, results_api=results_api)
+                self._collect_new_sales(result, results_api=results_api)
 
                 contexts = [
                     OrderHandlerResult(
-                        result_api=InvoiceData.model_validate(result),
+                        result_api=InvoiceData.model_validate(sale),
                     )
-                    for result in results_api
+                    for sale in results_api
                 ]
 
-                self._notify(contexts)
-        except AttributeError as e:
-            logger.exception(f"Возникло исключение <{e}> | Аргумент <{e.name}> | Значение переменной <{e.obj}>", e)
-
-            cache_.recover()
+                if self.is_warmed_up:
+                    self._notify(contexts)
+        except AttributeError as error:
+            self._recover_after_attribute_error(error, logger)
         else:
-            self._success_iteration += 1
-            if not cache_.state_and_backup_equals():
-                cache_.backup_state()
+            self._finish_iteration()
