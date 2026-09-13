@@ -21,7 +21,7 @@ class BaseSchema(BaseModel):
     )
 
     @property
-    def ctx_api(self) -> GgselApiMaster:
+    def api(self) -> GgselApiMaster:
         """
         Возвращает экземпляр API GGSel.
 

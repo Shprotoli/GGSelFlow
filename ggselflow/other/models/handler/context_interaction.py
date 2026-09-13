@@ -4,7 +4,7 @@ import ggselflow.globals as gg_globals
 from ggsel_py.tools.handlers import ApiResult
 
 
-class InteractionMessage(ABC):
+class InteractionChat(ABC):
     """
     Класс, содержащий методы и объекты, для контекста, предполагающий работу с сообщениями
     """

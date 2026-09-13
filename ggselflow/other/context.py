@@ -15,13 +15,13 @@ class OrderContext(Context):
     CONTEXT_NAME = "_order_context"
 
     @classmethod
-    async def fetch(cls, ctx_api, invoice_id: int | str) -> InfoOrderObject:
-        return await ctx_api.api_v1.orders.order_info(invoice_id=invoice_id)
+    async def fetch(cls, api_ctx, invoice_id: int | str) -> InfoOrderObject:
+        return await api_ctx.api_v1.orders.order_info(invoice_id=invoice_id)
 
 
 class UniqueCodeContext(Context):
     CONTEXT_NAME = "_unique_code_context"
 
     @classmethod
-    async def fetch(cls, ctx_api, unique_code: str) -> UniqueCodeObject:
-        return await ctx_api.api_v1.orders.check_unique_code(unique_code=unique_code)
+    async def fetch(cls, api_ctx, unique_code: str) -> UniqueCodeObject:
+        return await api_ctx.api_v1.orders.check_unique_code(unique_code=unique_code)
