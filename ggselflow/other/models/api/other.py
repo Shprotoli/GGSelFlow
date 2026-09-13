@@ -3,11 +3,11 @@ from ggselflow.other.models.base import BaseSchema
 
 
 class UniqueCodeStateData(BaseSchema):
-    state: int
-    date_check: str | None
-    date_delivery: str | None
-    date_confirmed: str | None
-    date_refuted: str | None
+    state: int | None = None
+    date_check: str | None = None
+    date_delivery: str | None = None
+    date_confirmed: str | None = None
+    date_refuted: str | None = None
 
 
 class BuyerInfoData(BaseSchema):

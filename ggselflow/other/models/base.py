@@ -1,9 +1,10 @@
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 from ggsel_py import GgselApiMaster
 
 import ggselflow.globals as gg_globals
+from ggselflow.other.tool.project.validation import require_api
 from ggselflow.other.tool.models.compare.contains import contains
 
 
@@ -20,18 +21,42 @@ class BaseSchema(BaseModel):
         populate_by_name=True,
     )
 
+    _api_ctx: GgselApiMaster | None = PrivateAttr(default=None)
+
     @property
     def api(self) -> GgselApiMaster:
         """
         Возвращает экземпляр API GGSel.
 
-        API берётся из глобального контекста приложения и доступно
-        всем моделям, наследующимся от ``BaseSchema``.
+        Для результатов обработчиков используется API породившего их бота.
+        Для вручную созданных моделей сохраняется совместимый fallback на
+        глобальный контекст приложения.
 
         Returns:
             GgselApiMaster: Экземпляр API GGSel.
         """
-        return gg_globals.ggsel_api
+        return require_api(self._api_ctx or gg_globals.ggsel_api)
+
+    def bind_api(self, api: GgselApiMaster) -> None:
+        """Привязывает результат к API обработавшего его бота."""
+        self._bind_api(require_api(api), set())
+
+    def _bind_api(self, api: GgselApiMaster, visited: set[int]) -> None:
+        if id(self) in visited:
+            return
+        visited.add(id(self))
+        self._api_ctx = api
+
+        for field_name in type(self).model_fields:
+            # Устанавливаем `_api_ctx` всем `BaseSchema` внутри текущего `BaseSchema` рекурсивно
+            value = getattr(self, field_name)
+
+            if isinstance(value, BaseSchema):
+                value._bind_api(api, visited)
+            elif isinstance(value, (list, tuple)):
+                for item in value:
+                    if isinstance(item, BaseSchema):
+                        item._bind_api(api, visited)
 
     def contains(
             self,

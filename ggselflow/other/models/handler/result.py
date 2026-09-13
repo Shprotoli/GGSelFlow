@@ -1,7 +1,12 @@
 from abc import abstractmethod
 from typing import TypedDict
 
+from asyncio import Lock
+from pydantic import PrivateAttr
+
 from ggselflow.other.context import Context, OrderContext, UniqueCodeContext
+from ggselflow.exceptions import InvalidStateException
+from ggselflow.other.tool.project.validation import to_project_exception
 from ggselflow.other.models.base import BaseSchema
 from ggselflow.other.models.api import OrderData, InvoiceData, MessageData, ChatData, UniqueCodeData
 from ggselflow.other.models.handler.context_interaction import InteractionChat
@@ -11,7 +16,8 @@ class HandlerResult(BaseSchema):
     result_api: TypedDict
 
     _order_context: OrderData | None = None
-    _unique_code_context: ChatData | None = None
+    _unique_code_context: UniqueCodeData | None = None
+    _context_locks: dict[str, Lock] = PrivateAttr(default_factory=dict)
 
     async def _get_ctx(
             self,
@@ -22,9 +28,15 @@ class HandlerResult(BaseSchema):
         title = context.CONTEXT_NAME
         ctx = getattr(self, title)
 
-        if ctx is None:
-            await self._load_ctx(context, model, **kwargs)
+        if ctx is not None:
+            return ctx
+
+        lock = self._context_locks.setdefault(title, Lock())
+        async with lock:
             ctx = getattr(self, title)
+            if ctx is None:
+                await self._load_ctx(context, model, **kwargs)
+                ctx = getattr(self, title)
 
         return ctx
 
@@ -43,11 +55,16 @@ class HandlerResult(BaseSchema):
         else:
             data = result_api
 
-        setattr(
-            self,
-            context.CONTEXT_NAME,
-            model.model_validate(data),
-        )
+        try:
+            result = model.model_validate(data)
+        except Exception as error:
+            raise to_project_exception(
+                error,
+                operation=context.__name__,
+            ) from error
+
+        result.bind_api(self.api)
+        setattr(self, context.CONTEXT_NAME, result)
 
     @property
     async def order_ctx(self) -> OrderData:
@@ -60,30 +77,19 @@ class HandlerResult(BaseSchema):
 
     @property
     async def unique_code_ctx(self) -> UniqueCodeData:
-        # todo: Вернуть нормальную ошибку если ответ 404
-        #  подробнее: Метод API V1 (https://seller.ggsel.com/docs/check-unique-code) возвращает информацию о заказе по его уникальному коду.
-        #  Заказ доступен в этой ручке только в статусах «оплачен» и «завершён». Во всех остальных статусах заказа,
-        #  а также при невалидном значении unique_code возвращается ошибка 404.
-        #  unique_code — UUID в каноническом формате 8-4-4-4-12: только строчные символы 0-9a-f, дефисы обязательны.
-        #  Пример валидного значения: 123e4567-e89b-12d3-a456-426614174000. Код в верхнем регистре, без дефисов,
-        #  в фигурных скобках или других символах считается невалидным — вернётся 404.
-        #  ggsel не автоматизирует выдачу товара по уникальным кодам, поэтому проверка на вашей стороне обязательна:
-        #   1) Проверьте HTTP-статус ответа (200 / 404 / 401).
-        #   2) Сверьте inv (уникальный номер заказа) и name_invoice (ваш unique_code из системы GGSel).
-        #  Сохраняйте inv у себя: если по этому номеру заказа вы уже делали выдачу — не выдавайте товар повторно,
-        #  сначала проверьте статус предыдущей выдачи.
-        #   3) Проверьте состояние кода в объекте unique_code_state, поле state:
-        #     1 — заказ оплачен;
-        #     3 — заказ успешно выполнен.
-        #  Повторный запрос с тем же unique_code вернёт актуальное состояние заказа: тело ответа то же, меняется только state.
-        #  Если заказ выйдет из статусов «оплачен»/«завершён» (возврат, отмена и т.п.), метод начнёт возвращать 404.
+        unique_code = (await self.order_ctx).name
+        if not isinstance(unique_code, str) or not unique_code.strip():
+            raise InvalidStateException(
+                "У заказа отсутствует уникальный код.",
+                code="MISSING_UNIQUE_CODE",
+            )
+
         ctx = await self._get_ctx(
             UniqueCodeContext,
             UniqueCodeData,
             api_ctx=self.api,
-            unique_code=(await self.order_ctx).name,
+            unique_code=unique_code,
         )
-        print(ctx)
 
         return ctx
 

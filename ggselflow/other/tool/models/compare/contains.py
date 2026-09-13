@@ -34,10 +34,17 @@ def contains(
         return True
 
     found: set[str] = set()
+    visited: set[int] = set()
 
     def search(value: Any) -> None:
         if len(found) == len(conditions):
             return
+
+        if isinstance(value, (BaseModel, dict, list, tuple)):
+            value_id = id(value)
+            if value_id in visited:
+                return
+            visited.add(value_id)
 
         if isinstance(value, BaseModel):
             for field_name in type(value).model_fields:

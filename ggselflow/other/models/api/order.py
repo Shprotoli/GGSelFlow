@@ -14,7 +14,7 @@ class ProductData(BaseSchema):
     price_rub: float
     price_usd: float
     price_eur: float
-    price_uah: float | None
+    price_uah: float | None = None
 
 
 class FeedbackData(BaseSchema):
@@ -25,7 +25,7 @@ class FeedbackData(BaseSchema):
 
 
 class OrderData(BaseSchema):
-    item_id: int
+    item_id: int | None = None
     content_id: int
 
     cart_uid: str | None = None
@@ -67,4 +67,3 @@ class OrderData(BaseSchema):
     profit: float | None = None
 
     external_order_id: str | None = None
-

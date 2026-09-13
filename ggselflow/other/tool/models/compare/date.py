@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Callable
 
+from ggselflow.exceptions import ValidationException
+
 
 class DateCondition:
     def __init__(
@@ -24,14 +26,15 @@ class DateCondition:
         if isinstance(value, str):
             return datetime.strptime(value, fmt)
 
-        raise TypeError(
-            f"Unsupported date value: {value!r}"
+        raise ValidationException(
+            "Значение даты должно быть строкой, date или datetime.",
+            code="INVALID_DATE_CONDITION",
         )
 
     def _get(self, value: Any) -> datetime | date | None:
         try:
             return self._parse(value, self.fmt)
-        except (TypeError, ValueError):
+        except (ValidationException, ValueError):
             return None
 
     def _compare(
@@ -44,7 +47,10 @@ class DateCondition:
         if value is None:
             return False
 
-        return operation(value, self.expected)
+        try:
+            return operation(value, self.expected)
+        except TypeError:
+            return False
 
     def __eq__(self, value: Any) -> bool:
         return self._compare(

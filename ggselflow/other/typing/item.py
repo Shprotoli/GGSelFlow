@@ -12,8 +12,8 @@ class ChatItem(TypedDict):
     email: str
     product: int
     last_message: str
-    cnt_msg: None
-    cnt_new: None
+    cnt_msg: int | None
+    cnt_new: int | None
 
 
 class ProductItem(TypedDict):
