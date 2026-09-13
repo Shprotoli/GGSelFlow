@@ -36,7 +36,7 @@ async def test_prepare_new_chat_requests_builds_requests_and_invoice_id_cache(ha
         new_invoice_ids,
     )
 
-    assert chats == [chat()]
+    assert chats == [ChatData.model_validate(chat())]
     assert active_invoice_ids == {1}
     assert new_invoice_ids == [1]
     assert handler._cache.get(1) == "first"
@@ -71,8 +71,8 @@ async def test_prepare_new_chat_requests_separates_orders_with_same_email(handle
         [],
     )
 
-    assert first_chats == [chat(id_i=1)]
-    assert second_chats == [chat(id_i=2)]
+    assert first_chats == [ChatData.model_validate(chat(id_i=1))]
+    assert second_chats == [ChatData.model_validate(chat(id_i=2))]
     assert handler._cache.get(1) == "first"
     assert handler._cache.get(2) == "first"
 

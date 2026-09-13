@@ -13,6 +13,10 @@ class Cache:
     def get(self, key: Hashable, default: Any = None) -> Any:
         return self._state.get(key, default)
 
+    def has_key(self, key: Hashable) -> bool:
+        """Проверяет наличие маркера, не смешивая пустое значение с отсутствием."""
+        return key in self._state
+
     def value_equals(self, key: Hashable, value: Any) -> bool:
         """
         Данный метод сравнивает переданное значение и значение, которое находится в :py:attr:`Handler._state`

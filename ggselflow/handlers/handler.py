@@ -1,12 +1,19 @@
 from abc import ABC, abstractmethod
-from asyncio import create_task, Task
+from asyncio import CancelledError, create_task, Task
 from functools import partial
-from typing import Callable, Any, Iterable
+from inspect import isawaitable
+from typing import Callable, Any, Iterable, Mapping
 
 from ggsel_py import GgselApiMaster
 from ggsel_py.tools.handlers import ApiResult
 
 from ggselflow.handlers.cache import Cache
+from ggselflow.other.tool.project.validation import call_ggsel_api, to_project_exception
+from ggselflow.exceptions import (
+    InvalidStateException,
+    ProjectException,
+    ValidationException,
+)
 from ggselflow.other.logger.loggers import GLogger
 
 logger = GLogger(__name__)
@@ -42,7 +49,7 @@ class Handler(ABC):
         )
 
     def dispatch(self, result_main: ApiResult, task_queue_: dict):
-        task = create_task(self._dispatch(result_main))
+        task = create_task(self._dispatch_safely(result_main))
 
         def add_in_task_queue(_: Task):
             task_queue_[self.HANDLER_TITLE] = self
@@ -50,6 +57,16 @@ class Handler(ABC):
         task.add_done_callback(add_in_task_queue)
 
     def register(self, func: Callable, parameters: dict):
+        if not callable(func):
+            raise ValidationException(
+                "Обработчик события должен быть вызываемым объектом.",
+                code="INVALID_CALLBACK",
+            )
+        if not isinstance(parameters, Mapping):
+            raise ValidationException(
+                "Параметры обработчика должны быть словарём.",
+                code="INVALID_CALLBACK_PARAMETERS",
+            )
         self._register((func, parameters))
 
     def _register(self, function_call: tuple[Callable, dict]):
@@ -61,8 +78,21 @@ class Handler(ABC):
     def _notify(self, context: Iterable[Any]):
         for context in context:
             for func, parameters in self._register_function:
-                if context.contains(**parameters):
-                    create_task(func(context))
+                try:
+                    matches = context.contains(**parameters)
+                except Exception as error:
+                    project_error = to_project_exception(
+                        error,
+                        operation="callback_filter",
+                    )
+                    logger.exception(
+                        f"Не удалось применить фильтр callback [{project_error.code}].",
+                        project_error,
+                    )
+                    continue
+
+                if matches:
+                    create_task(self._run_callback(func, context))
 
     @property
     def is_warmed_up(self) -> bool:
@@ -81,19 +111,66 @@ class Handler(ABC):
             error: AttributeError,
             logger_instance: GLogger,
     ):
-        """Логирует ошибку разбора ответа и восстанавливает кэш."""
+        """Совместимый адаптер для восстановления после ошибки разбора ответа."""
+        self._recover_after_error(
+            to_project_exception(error, operation=self.HANDLER_TITLE),
+            logger_instance,
+        )
+
+    def _recover_after_error(
+            self,
+            error: ProjectException,
+            logger_instance: GLogger,
+    ):
+        """Логирует безопасную диагностическую информацию и восстанавливает кэш."""
         logger_instance.exception(
-            f"Возникло исключение <{error}> | "
-            f"Аргумент <{error.name}> | Значение переменной <{error.obj}>",
+            f"Не удалось обработать событие [{error.code}].",
             error,
         )
         self._cache.recover()
 
     async def _update(self):
         try:
-            return await self._func_api(**self._args_api_func)
-        except Exception:
+            request = self._func_api(**self._args_api_func)
+            return await call_ggsel_api(self.HANDLER_TITLE, request)
+        except CancelledError:
             raise
+        except Exception as error:
+            raise to_project_exception(
+                error,
+                operation=self.HANDLER_TITLE,
+            ) from error
+
+    async def _dispatch_safely(self, result: ApiResult):
+        """Обертка над `_dispatch`, которая обернуто в try-except"""
+        try:
+            await self._dispatch(result)
+        except CancelledError:
+            raise
+        except Exception as error:
+            self._recover_after_error(
+                to_project_exception(error, operation=self.HANDLER_TITLE),
+                logger,
+            )
+
+    async def _run_callback(self, func: Callable, context: Any) -> None:
+        """Обертка над вызовом функции которая была обернута в `@bot.subscribe` с обработкой исключений"""
+        try:
+            result = func(context)
+            if not isawaitable(result):
+                raise InvalidStateException(
+                    "Callback обработчика должен возвращать awaitable.",
+                    code="CALLBACK_NOT_ASYNC",
+                )
+            await result
+        except CancelledError:
+            raise
+        except Exception as error:
+            project_error = to_project_exception(error, operation="callback")
+            logger.exception(
+                f"Callback обработчика завершился с ошибкой [{project_error.code}].",
+                project_error,
+            )
 
     @abstractmethod
     async def _dispatch(self, result: ApiResult):

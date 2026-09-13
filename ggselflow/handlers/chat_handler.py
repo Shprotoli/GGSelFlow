@@ -1,9 +1,15 @@
 from asyncio import gather
 from typing import Coroutine
 
+from pydantic import ValidationError
 from ggsel_py.schemas.v1.messages_object import MessagesObject
 from ggsel_py.tools.handlers import ApiResult
 
+from ggselflow.exceptions import (
+    ProjectException,
+    ResponseValidationException,
+)
+from ggselflow.other.tool.project.validation import call_ggsel_api, to_project_exception
 from ggselflow.other.typing import EmptySet, EmptyList, ChatItem
 from ggselflow.handlers.handler import Handler
 from ggselflow.handlers.cache import ChatCache
@@ -45,19 +51,24 @@ class ChatHandler(Handler):
         contexts: list[MessageHandlerResult] = []
         retry_invoice_ids = set()
 
-        for invoice_id, messages_obj in zip(
-                invoice_ids,
-                messages,
-        ):
+        if len(invoice_ids) != len(chats) or len(chats) != len(messages):
+            raise ResponseValidationException(
+                "Количество чатов и ответов со списками сообщений не совпадает.",
+                code="CHAT_RESPONSE_COUNT_MISMATCH",
+            )
+
+        for invoice_id, chat, messages_obj in zip(invoice_ids, chats, messages):
             try:
-                for chat, message in zip(chats, messages_obj.messages):
-                    contexts.append(
-                        MessageHandlerResult(
-                            chat=chat,
-                            result_api=MessageData.model_validate(message)
-                        )
+                chat_contexts: list[MessageHandlerResult] = []
+                for message in messages_obj.messages:
+                    context = MessageHandlerResult(
+                        chat=chat,
+                        result_api=MessageData.model_validate(message),
                     )
-            except (AttributeError, KeyError):
+                    context.bind_api(self.api)
+                    chat_contexts.append(context)
+                contexts.extend(chat_contexts)
+            except (AttributeError, KeyError, TypeError, ValidationError):
                 retry_invoice_ids.add(invoice_id)
                 logger.warning(
                     f"Чат заказа {invoice_id} не был корректно получен от GGSel API, вызвано исключение"
@@ -91,26 +102,43 @@ class ChatHandler(Handler):
         """
         cache_: ChatCache = self._cache
         chats: list[ChatItem] = result.items
+        if not isinstance(chats, list):
+            raise ResponseValidationException(
+                "GGSel API вернул список чатов в неверном формате.",
+                code="INVALID_CHATS_RESPONSE",
+            )
 
-        chats_info: list[dict] = []
+        chats_info: list[ChatData] = []
         messages_tasks: list[Coroutine] = []
 
         for chat in chats:
-            invoice_id: int = chat['id_i']
-            last_active: str = chat['last_message']
+            try:
+                chat_data = ChatData.model_validate(chat)
+            except ValidationError as error:
+                raise ResponseValidationException(
+                    "GGSel API вернул чат в неверном формате.",
+                    code="INVALID_CHAT_ITEM",
+                    cause=error,
+                ) from error
+
+            invoice_id = chat_data.id_i
+            last_active = chat_data.last_message
 
             last_events.add(invoice_id)
 
-            if not cache_.get(invoice_id) or not cache_.value_equals(invoice_id, last_active):
+            if not cache_.has_key(invoice_id) or not cache_.value_equals(invoice_id, last_active):
                 logger.info(
                     f"Обнаружено новое сообщение [ID заказа: {invoice_id}], делаем запросы для получения данных")
 
                 cache_.add(invoice_id, last_active)
                 new_events.append(invoice_id)
 
-                chats_info.append(chat)
+                chats_info.append(chat_data)
                 messages_tasks.append(
-                    self.api.api_v1.chats.list_messages(id_i=invoice_id, newer=True)
+                    call_ggsel_api(
+                        "list_messages",
+                        self.api.api_v1.chats.list_messages(id_i=invoice_id, newer=True),
+                    )
                 )
 
         logger.debug(
@@ -145,7 +173,10 @@ class ChatHandler(Handler):
 
                 if self.is_warmed_up:
                     self._notify(messages_contexts)
-        except AttributeError as error:
-            self._recover_after_attribute_error(error, logger)
+        except (ProjectException, AttributeError, KeyError, TypeError, ValueError, ValidationError) as error:
+            self._recover_after_error(
+                to_project_exception(error, operation=self.HANDLER_TITLE),
+                logger,
+            )
         else:
             self._finish_iteration(increment=0 if retry_invoice_ids else 1)
