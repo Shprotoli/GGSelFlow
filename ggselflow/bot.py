@@ -1,11 +1,13 @@
 from typing import Type
 from logging.config import dictConfig
+from math import isfinite
 
 from ggsel_py import ApiLimiter
 from ggsel_py.api.client import LIMIT_REQUESTS_PER_SECOND, LIMIT_ASYNC_REQUESTS
 
 from ggselflow.event_dispatcher import EventDispatcher
 from ggselflow.event_loop import EventLoop
+from ggselflow.exceptions import ConfigurationException
 import ggselflow.other.logger.config as logger_config
 from ggselflow.other.logger.loggers import GLogger
 from ggselflow.other.logger.config import LOGGING_CONFIG
@@ -25,6 +27,8 @@ class Bot:
 
             debug: bool = False,
     ):
+        self._validate_configuration(api_key, token, delay)
+
         if debug:
             dictConfig(LOGGING_CONFIG)
             logger_config.ENABLE_TIME_LOGGER = True
@@ -42,6 +46,9 @@ class Bot:
             limit_async_requests: int = LIMIT_ASYNC_REQUESTS,
             limit_requests_per_second: int = LIMIT_REQUESTS_PER_SECOND,
     ):
+        self._validate_limit("limit_async_requests", limit_async_requests)
+        self._validate_limit("limit_requests_per_second", limit_requests_per_second)
+
         ApiLimiter.configure(limit_async_requests, limit_requests_per_second)
 
         logger.debug(
@@ -60,3 +67,35 @@ class Bot:
 
         subscribed_events = self._events_dispatcher.subscribed
         self._event_loop = event_loop_instance(delay, subscribed_events)
+
+    @staticmethod
+    def _validate_configuration(api_key: str, token: str, delay: float) -> None:
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ConfigurationException(
+                "Не задан API-ключ GGSel.",
+                code="MISSING_API_KEY",
+            )
+        if not isinstance(token, str) or not token.strip():
+            raise ConfigurationException(
+                "Не задан токен GGSel.",
+                code="MISSING_TOKEN",
+            )
+        if (
+                isinstance(delay, bool)
+                or not isinstance(delay, (int, float))
+                or not isfinite(delay)
+                or delay <= 0
+        ):
+            raise ConfigurationException(
+                "Интервал опроса должен быть конечным положительным числом.",
+                code="INVALID_DELAY",
+            )
+
+    @staticmethod
+    def _validate_limit(name: str, value: int) -> None:
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ConfigurationException(
+                "Лимит должен быть положительным целым числом.",
+                code="INVALID_REQUEST_LIMIT",
+                context={"parameter": name},
+            )

@@ -5,6 +5,7 @@ from ggsel_py import GgselApiMaster, AsyncGClient
 import ggselflow.globals as gg_globals
 from ggselflow.handlers import Handler, ChatHandler, OrderHandler
 from ggselflow.handlers.cache import ChatCache, OrderCache
+from ggselflow.exceptions import ConfigurationException
 from ggselflow.other.logger.loggers import GLogger
 
 logger = GLogger(__name__)
@@ -18,6 +19,7 @@ class EventDispatcher:
             api_key: str,
             token: str,
     ):
+        self._validate_credentials(api_key, token)
         self._init_api(api_key, token)
         self._init_handlers()
 
@@ -66,7 +68,7 @@ class EventDispatcher:
             {
                 "filter_new": True,
             },
-            gg_globals.ggsel_api,
+            self.api,
             ChatCache()
         )
         self._order_handler = OrderHandler(
@@ -74,7 +76,7 @@ class EventDispatcher:
             {
                 "top": 25
             },
-            gg_globals.ggsel_api,
+            self.api,
             OrderCache()
         )
 
@@ -85,6 +87,20 @@ class EventDispatcher:
     ):
         client = AsyncGClient(headers={"Authorization": api_key})
 
-        gg_globals.ggsel_api = GgselApiMaster(api_key=api_key, token=token, client=client)
-        self._api_v1 = gg_globals.ggsel_api.api_v1
-        self._api_v2 = gg_globals.ggsel_api.api_v2
+        self.api = GgselApiMaster(api_key=api_key, token=token, client=client)
+        gg_globals.ggsel_api = self.api
+        self._api_v1 = self.api.api_v1
+        self._api_v2 = self.api.api_v2
+
+    @staticmethod
+    def _validate_credentials(api_key: str, token: str) -> None:
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ConfigurationException(
+                "Не задан API-ключ GGSel.",
+                code="MISSING_API_KEY",
+            )
+        if not isinstance(token, str) or not token.strip():
+            raise ConfigurationException(
+                "Не задан токен GGSel.",
+                code="MISSING_TOKEN",
+            )
