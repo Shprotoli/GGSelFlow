@@ -128,3 +128,63 @@ async def test_dispatch_reuses_context_filter_for_orders(handler):
 
     callback.assert_awaited_once()
     assert callback.await_args.args[0].chat_id == 3
+
+
+@async_test
+async def test_invalid_first_snapshot_is_not_counted_as_warm_up(handler):
+    """
+    Что тестирует:
+        Правило AGENTS.md: итерация с повреждённым элементом ответа не считается прогревом.
+    Порядок действий:
+        Первый снимок содержит корректную продажу 1 и повреждённый элемент; второй — только продажу 1;
+        третий — продажи 1 и 2.
+    Ожидаемый результат:
+        Продажа 1 не доставляется (прогрев выполняется на втором снимке), продажа 2 доставляется один раз.
+    Что предотвращает:
+        Рассылку исторических продаж при старте: если сбойная итерация засчитала бы прогрев,
+        откат кэша сделал бы продажу 1 «новой» и callback получил бы старый заказ.
+    """
+    callback = AsyncMock()
+    handler.register(callback, {})
+
+    await handler._dispatch(NS(sales=[invoice(1), {"invoice_id": 2}]))
+    assert not handler.is_warmed_up
+    assert handler._cache._state == {}
+
+    await handler._dispatch(NS(sales=[invoice(1)]))
+    await handler._dispatch(NS(sales=[invoice(1), invoice(2)]))
+    await asyncio.sleep(0)
+
+    callback.assert_awaited_once()
+    assert callback.await_args.args[0].chat_id == 2
+
+
+@async_test
+async def test_invalid_sale_after_warm_up_rolls_back_new_sale_for_redelivery(handler):
+    """
+    Что тестирует:
+        Целостный откат OrderCache, когда повреждённая продажа идёт после новой корректной.
+    Порядок действий:
+        Прогревает кэш продажей 1, передаёт снимок с новой продажей 2 и повреждённым элементом,
+        затем дважды — корректный снимок с продажами 1 и 2.
+    Ожидаемый результат:
+        Повреждённая итерация ничего не доставляет; продажа 2 доставляется на следующем опросе
+        ровно один раз и не повторяется на последующем.
+    Что предотвращает:
+        Потерю продажи: её маркер попадает в кэш до обнаружения повреждённого элемента,
+        и без recover продажа больше никогда не считалась бы новой.
+    """
+    callback = AsyncMock()
+    handler.register(callback, {})
+    await handler._dispatch(NS(sales=[invoice(1)]))
+
+    await handler._dispatch(NS(sales=[invoice(2), {"invoice_id": "broken"}]))
+    await asyncio.sleep(0)
+    callback.assert_not_awaited()
+    assert handler._cache._state == {1: "first"}
+
+    await handler._dispatch(NS(sales=[invoice(1), invoice(2)]))
+    await handler._dispatch(NS(sales=[invoice(1), invoice(2)]))
+    await asyncio.sleep(0)
+    callback.assert_awaited_once()
+    assert callback.await_args.args[0].chat_id == 2

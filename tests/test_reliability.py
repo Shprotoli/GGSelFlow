@@ -676,3 +676,38 @@ def test_date_conditions_cover_all_comparisons_and_invalid_event_values():
     assert Date.ge(value) == value
     assert not (Date.eq(value) == None)
     assert not (Date.eq(value) == "not a date")
+
+
+@async_test
+async def test_lazy_context_retries_after_failed_load_and_reuses_loaded_order():
+    """
+    Что тестирует:
+        Отсутствие кэширования неудачной загрузки ленивого контекста.
+    Порядок действий:
+        Первый order_info падает с ConnectError, второй возвращает заказ; затем запрашивается
+        unique_code_ctx, которому нужен тот же заказ.
+    Ожидаемый результат:
+        Первое обращение получает ExternalServiceException, второе загружает заказ,
+        а unique_code_ctx использует уже загруженный заказ без третьего order_info.
+    Что предотвращает:
+        «Отравление» контекста временным сетевым сбоем (callback навсегда получал бы ошибку
+        для этого события) и лишние запросы заказа при последовательных обращениях к контекстам.
+    """
+    api = api_mock()
+    api.api_v1.orders.order_info.side_effect = [
+        httpx.ConnectError("offline"),
+        NS(content={"content_id": 7, "name": "code"}),
+    ]
+    api.api_v1.orders.check_unique_code.return_value = NS(content={"inv": 1})
+    result = OrderHandlerResult(result_api=invoice())
+    result.bind_api(api)
+
+    with pytest.raises(ExternalServiceException):
+        await result.order_ctx
+    order = await result.order_ctx
+    code = await result.unique_code_ctx
+
+    assert order.name == "code"
+    assert code.inv == 1
+    assert api.api_v1.orders.order_info.await_count == 2
+    api.api_v1.orders.check_unique_code.assert_awaited_once_with(unique_code="code")

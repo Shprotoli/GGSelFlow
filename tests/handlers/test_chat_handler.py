@@ -1,7 +1,10 @@
 import asyncio
+import gc
+import warnings
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 from ggselflow.handlers.cache import ChatCache
@@ -222,3 +225,122 @@ async def test_update_delegates_to_original_api_function_once(handler):
 
     assert await handler._update() is snapshot
     handler._func_api.assert_awaited_once_with()
+
+
+@async_test
+async def test_message_request_failure_rolls_back_marker_and_delivers_on_next_poll(handler, api):
+    """
+    Что тестирует:
+        Откат маркера чата при сетевой ошибке list_messages после прогрева.
+    Порядок действий:
+        Прогревает кэш, затем для изменившегося чата list_messages падает с ConnectError;
+        после этого тот же снимок приходит ещё два раза с рабочим API.
+    Ожидаемый результат:
+        Во время сбоя callback не вызывается и кэш возвращается к прежнему last_message;
+        на следующем опросе сообщение доставляется ровно один раз, на третьем — не повторяется.
+    Что предотвращает:
+        Вечную потерю сообщения покупателя: если маркер «new» остался бы в кэше после сбоя,
+        следующий опрос посчитал бы чат уже обработанным.
+    """
+    callback = AsyncMock()
+    handler.register(callback, {})
+    # Ровно три запроса: прогрев, сбой, повтор. Четвёртый опрос не должен запрашивать сообщения.
+    api.api_v1.chats.list_messages.side_effect = [
+        NS(messages=[message()]),
+        httpx.ConnectError("offline"),
+        NS(messages=[message(2, "after retry")]),
+    ]
+
+    await handler._dispatch(NS(items=[chat(last_message="old")]))
+    await handler._dispatch(NS(items=[chat(last_message="new")]))
+    await asyncio.sleep(0)
+    callback.assert_not_awaited()
+    assert handler._cache.get(1) == "old"
+
+    await handler._dispatch(NS(items=[chat(last_message="new")]))
+    await handler._dispatch(NS(items=[chat(last_message="new")]))
+    await asyncio.sleep(0)
+    callback.assert_awaited_once()
+    assert callback.await_args.args[0].message == "after retry"
+    assert api.api_v1.chats.list_messages.await_count == 3
+
+
+def release_dropped_requests(logger: Mock) -> None:
+    """
+    Освобождает исключение с брошенными корутинами list_messages внутри теста.
+
+    Traceback исключения хранится в аргументах logger.exception; без сброса корутины
+    собираются сборщиком мусора в другом тесте и роняют его через filterwarnings=error.
+    """
+    logger.reset_mock()
+    gc.collect()
+
+
+# Сбой валидации второго чата оставляет неожидаемую корутину первого (см. xfail ниже).
+@pytest.mark.filterwarnings("ignore:coroutine .* was never awaited:RuntimeWarning")
+@async_test
+async def test_invalid_chat_in_snapshot_rolls_back_new_markers_of_valid_chats(handler, api, monkeypatch):
+    """
+    Что тестирует:
+        Целостный откат ChatCache, когда повреждён один из элементов снимка list_chats.
+    Порядок действий:
+        Прогревает кэш чатом 1, затем передаёт снимок с новым чатом 2 и повреждённым элементом,
+        после чего — корректный снимок с чатами 1 и 2.
+    Ожидаемый результат:
+        Повреждённая итерация не уведомляет и не меняет кэш (чат 1 не удаляется через sync_state,
+        маркер чата 2 не сохраняется); следующий корректный опрос доставляет только чат 2 и один раз.
+    Что предотвращает:
+        Потерю сообщения чата 2: его маркер записывается в кэш до обнаружения повреждённого
+        элемента, и без полного recover сообщение больше никогда не было бы доставлено.
+    """
+    callback = AsyncMock()
+    handler.register(callback, {})
+    api.api_v1.chats.list_messages.return_value = NS(messages=[message()])
+    await handler._dispatch(NS(items=[chat(1)]))
+    logger = Mock()
+    monkeypatch.setattr("ggselflow.handlers.chat_handler.logger", logger)
+
+    await handler._dispatch(NS(items=[chat(2), {"id_i": "broken"}]))
+    release_dropped_requests(logger)
+    await asyncio.sleep(0)
+    callback.assert_not_awaited()
+    assert handler._cache._state == {1: "first"}
+
+    await handler._dispatch(NS(items=[chat(1), chat(2)]))
+    await asyncio.sleep(0)
+    callback.assert_awaited_once()
+    assert callback.await_args.args[0].chat_id == 2
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Известный дефект: _prepare_new_chat_requests создаёт корутины list_messages до проверки "
+        "всех чатов и не закрывает их при ResponseValidationException."
+    ),
+)
+@async_test
+async def test_invalid_chat_does_not_leave_unawaited_message_requests(handler, api, monkeypatch):
+    """
+    Что тестирует:
+        Отсутствие брошенных корутин запросов при повреждённом элементе снимка чатов.
+    Порядок действий:
+        Передаёт снимок из корректного чата и повреждённого элемента, собирает мусор
+        и перехватывает RuntimeWarning.
+    Ожидаемый результат:
+        Предупреждений «coroutine ... was never awaited» нет. Сейчас тест помечен xfail(strict=True):
+        после исправления дефекта он начнёт проходить и потребует снять отметку.
+    Что предотвращает:
+        Шум RuntimeWarning в логах продакшена и ложные падения тестов при filterwarnings=error.
+        Реальный запрос не отправляется: корутина ggsel_py не запускается.
+    """
+    api.api_v1.chats.list_messages.return_value = NS(messages=[message()])
+    logger = Mock()
+    monkeypatch.setattr("ggselflow.handlers.chat_handler.logger", logger)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        await handler._dispatch(NS(items=[chat(1), {"id_i": "broken"}]))
+        release_dropped_requests(logger)
+
+    assert not [warning for warning in caught if "never awaited" in str(warning.message)]

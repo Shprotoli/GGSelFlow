@@ -46,3 +46,12 @@ def invoice(invoice_id=1, date="first"):
 async def spin_until(predicate):
     while not predicate():
         await asyncio.sleep(0)
+
+
+def snapshots(*responses):
+    """Возвращает ответы API по очереди, затем повторяет последний: так ведёт себя неизменный снимок."""
+    pending = list(responses)
+
+    def respond(*args, **kwargs):
+        return pending.pop(0) if len(pending) > 1 else pending[0]
+    return respond

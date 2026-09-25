@@ -50,4 +50,4 @@ asyncio.run(bot.run())
 .\.venv-audit\Scripts\python.exe -m pytest -q --cov=ggselflow --cov-report=term-missing
 ```
 
-Актуальный набор содержит 67 тестов и обеспечивает 100% покрытия строк и ветвлений для `ggselflow`.
+Актуальный набор содержит 79 тестов (один — `xfail(strict=True)` для известного дефекта, см. RELIABILITY_AUDIT.md) и обеспечивает 100% покрытия строк и ветвлений для `ggselflow`.
