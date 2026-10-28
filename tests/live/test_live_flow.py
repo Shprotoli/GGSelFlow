@@ -1,0 +1,136 @@
+"""
+Живые сценарии ggselflow на реальном GGSel API (только чтение).
+
+Проверяется то, что не видно на моках: модели ggselflow принимают настоящие ответы GGSel,
+а первая итерация обработчиков проходит без ошибок.
+"""
+import asyncio
+from contextlib import asynccontextmanager
+from functools import wraps
+
+import pytest
+
+from ggsel_py.schemas.v1.chats_object import ChatsObject
+from ggsel_py.schemas.v1.last_sales_object import LastSalesObject
+from ggsel_py.schemas.v1.messages_object import MessagesObject
+
+from ggselflow import Bot
+from ggselflow.other.models import OrderHandlerResult
+from ggselflow.other.models.api import ChatData, InvoiceData, MessageData, OrderData, UniqueCodeData
+from ggselflow.other.tool.project.validation import call_ggsel_api
+
+pytestmark = pytest.mark.live
+
+# Заказ и товар, по которым сверяются живые тесты
+ORDER_ID = 33455315
+PRODUCT_ID = 102238375
+
+
+def live_test(func):
+    """Запускает корутину теста в своём event loop с ограничением по времени."""
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        async def bounded():
+            async with asyncio.timeout(60):
+                return await func(*args, **kwargs)
+        return asyncio.run(bounded())
+    return wrapper
+
+
+@asynccontextmanager
+async def live_bot(api_key: str, token: str):
+    """Bot с настоящим клиентом; соединения закрываются после теста."""
+    bot = Bot(api_key=api_key, token=token)
+    try:
+        yield bot
+    finally:
+        await bot.subscribe.api.client._httpx_client.aclose()
+
+
+@live_test
+async def test_chat_handler_first_iteration(api_key, token):
+    """
+    Что тестирует:
+        Первую итерацию ChatHandler на реальном списке непрочитанных чатов.
+    Ожидаемый результат:
+        list_chats разбирается в ChatsObject, каждый чат — в ChatData, обработчик прогрет без ошибок.
+    """
+    async with live_bot(api_key, token) as bot:
+        handler = bot.subscribe._chat_handler
+
+        result = await handler._update()
+        assert isinstance(result, ChatsObject)
+        for chat in result.items:
+            ChatData.model_validate(chat)
+
+        await handler._dispatch(result)
+        assert handler.is_warmed_up
+
+
+@live_test
+async def test_order_handler_first_iteration(api_key, token):
+    """
+    Что тестирует:
+        Первую итерацию OrderHandler на реальных последних продажах (last_sales, top=25).
+    Ожидаемый результат:
+        Ответ разбирается в LastSalesObject, каждая продажа — в InvoiceData, обработчик прогрет без ошибок.
+    """
+    async with live_bot(api_key, token) as bot:
+        handler = bot.subscribe._order_handler
+
+        result = await handler._update()
+        assert isinstance(result, LastSalesObject)
+        for sale in result.sales:
+            InvoiceData.model_validate(sale)
+
+        await handler._dispatch(result)
+        assert handler.is_warmed_up
+
+
+@live_test
+async def test_messages_of_order_match_message_data(api_key, token):
+    """
+    Что тестирует:
+        Сообщения чата тестового заказа в том виде, в котором их запрашивает ChatHandler.
+    Ожидаемый результат:
+        Каждое сообщение разбирается в MessageData.
+    """
+    async with live_bot(api_key, token) as bot:
+        result = await call_ggsel_api(
+            "list_messages",
+            bot.subscribe.api.api_v1.chats.list_messages(id_i=ORDER_ID, count=20),
+        )
+
+        assert isinstance(result, MessagesObject)
+        for message in result.messages:
+            MessageData.model_validate(message)
+
+
+@live_test
+async def test_order_contexts(api_key, token, unique_code):
+    """
+    Что тестирует:
+        Ленивые контексты результата заказа: invoice_ctx, order_ctx и unique_code_ctx.
+    Порядок действий:
+        Результат строится для тестового заказа и загружает контексты через реальный API бота.
+    Ожидаемый результат:
+        order_ctx — тот же товар, unique_code_ctx — тот же заказ с уникальным кодом из .env.test.
+    """
+    async with live_bot(api_key, token) as bot:
+        result = OrderHandlerResult(result_api=InvoiceData(
+            invoice_id=ORDER_ID,
+            date="",
+            product=dict(id=PRODUCT_ID, name="", price_rub=0, price_usd=0, price_eur=0),
+        ))
+        result.bind_api(bot.subscribe.api)
+
+        assert (await result.invoice_ctx).invoice_id == ORDER_ID
+
+        order = await result.order_ctx
+        assert isinstance(order, OrderData)
+        assert order.item_id == PRODUCT_ID
+
+        code = await result.unique_code_ctx
+        assert isinstance(code, UniqueCodeData)
+        assert code.inv == ORDER_ID
+        assert code.id_goods == PRODUCT_ID
