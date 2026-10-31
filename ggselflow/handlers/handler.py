@@ -2,13 +2,14 @@ from abc import ABC, abstractmethod
 from asyncio import CancelledError, create_task, Task
 from functools import partial
 from inspect import isawaitable
-from typing import Callable, Any, Coroutine, Iterable, Mapping
+from typing import Callable, Any, Coroutine, Iterable, Mapping, TypeVar
 
 from ggsel_py import GgselApiMaster
 from ggsel_py.tools.handlers import ApiResult
 from pydantic import ValidationError
 
 from ggselflow.enums import EventType, Operation
+from ggselflow.api.contexts import ContextCache
 from ggselflow.handlers.cache import Cache
 from ggselflow.api.calls import call_ggsel_api, to_project_exception
 from ggselflow.exceptions import (
@@ -20,6 +21,8 @@ from ggselflow.exceptions import (
 from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
+
+R = TypeVar("R")
 
 # Ошибки разбора ответа и API, после которых итерация откатывает кэш и опрос продолжается
 RECOVERABLE_ERRORS = (ProjectException, AttributeError, KeyError, TypeError, ValueError, ValidationError)
@@ -36,6 +39,7 @@ class Handler(ABC):
             args_api_func: dict,
             api_master: GgselApiMaster,
             cache: Cache,
+            context_cache: ContextCache | None = None,
     ):
         self._func_api = func_api
         self._args_api_func = args_api_func
@@ -46,6 +50,8 @@ class Handler(ABC):
         self.api = api_master
 
         self._cache = cache
+        # Общий кэш ленивых контекстов результатов (order_ctx, product_ctx, ...) этого Bot
+        self._context_cache = context_cache
 
         # Обработчик опрашивается: от update до возврата в реестр (dispatch или ошибка update)
         self._running = False
@@ -76,6 +82,11 @@ class Handler(ABC):
         """Завершает итерацию опроса и возвращает обработчик в реестр подписок."""
         self._running = False
         task_queue_[self.HANDLER_TITLE] = self
+
+    def _bind_result(self, result: R) -> R:
+        """Привязывает результат события к API и общему кэшу контекстов этого обработчика."""
+        result.bind(self.api, self._context_cache)
+        return result
 
     def _spawn(self, coroutine: Coroutine) -> Task:
         """Запускает фоновую задачу и хранит ссылку на неё до завершения."""

@@ -4,6 +4,7 @@ from ggsel_py import GgselApiMaster, AsyncGClient
 
 import ggselflow.globals as gg_globals
 from ggselflow.handlers import Handler, ChatHandler, OrderHandler
+from ggselflow.api.contexts import ContextCache
 from ggselflow.handlers.cache import ChatCache, OrderCache
 from ggselflow.settings import LAST_SALES_TOP, validate_credentials
 from ggselflow.logger.loggers import GLogger
@@ -64,6 +65,8 @@ class EventDispatcher:
         logger.info(f"Зарегистрировано новое событие `{handler_title}` <class: {handler.__class__.__name__}>")
 
     def _init_handlers(self, receive_unread_on_start: bool = False):
+        # Один кэш ленивых контекстов на Bot: события обоих обработчиков переиспользуют ответы API
+        self.context_cache = ContextCache()
         self._chat_handler = ChatHandler(
             self._api_v1.chats.list_chats,
             {
@@ -72,6 +75,7 @@ class EventDispatcher:
             self.api,
             ChatCache(),
             receive_unread_on_start=receive_unread_on_start,
+            context_cache=self.context_cache,
         )
         self._order_handler = OrderHandler(
             self._api_v1.orders.last_sales,
@@ -79,7 +83,8 @@ class EventDispatcher:
                 "top": LAST_SALES_TOP
             },
             self.api,
-            OrderCache()
+            OrderCache(),
+            context_cache=self.context_cache,
         )
 
     def _init_api(

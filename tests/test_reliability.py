@@ -27,7 +27,7 @@ from ggselflow.handlers.cache import ChatCache, OrderCache
 from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
 from ggselflow.models import MessageHandlerResult, OrderHandlerResult
-from ggselflow.models.api import ChatData, OrderData
+from ggselflow.models.api import ChatData, InvoiceData, OrderData
 from ggselflow.models.base import BaseSchema
 from ggselflow.models.api.order import ProductData
 from ggselflow.models.api.other import UniqueCodeStateData
@@ -249,7 +249,7 @@ def test_handlers_keep_empty_markers_as_cached_values():
     handler._collect_new_sales(NS(sales=[invoice(date="")]), first)
     handler._collect_new_sales(NS(sales=[invoice(date="")]), repeated)
 
-    assert first == [invoice(date="")]
+    assert first == [InvoiceData.model_validate(invoice(date=""))]
     assert repeated == []
 
 

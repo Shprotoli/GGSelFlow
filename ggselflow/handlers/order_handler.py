@@ -20,7 +20,7 @@ class OrderHandler(Handler):
     def _collect_new_sales(
             self,
             result: ApiResult,
-            results_api: EmptyList[InvoiceItem],
+            results_api: EmptyList[InvoiceData],
     ) -> None:
         """
         Собирает новые заказы и обновляет кэш их маркеров.
@@ -32,7 +32,7 @@ class OrderHandler(Handler):
             Результат запроса с информацией о продажах.
 
         :param results_api:
-            Пустой список, который метод заполняет новыми продажами.
+            Пустой список, который метод заполняет новыми продажами (уже разобранными в InvoiceData).
         """
         cache_: OrderCache = self._cache
         sales: list[InvoiceItem] = result.sales
@@ -44,7 +44,7 @@ class OrderHandler(Handler):
             subject="продаж",
         )
 
-        for sale, sale_data in zip(sales, sales_data):
+        for sale_data in sales_data:
             invoice_id = sale_data.invoice_id
             date_sale = sale_data.date
 
@@ -54,7 +54,7 @@ class OrderHandler(Handler):
 
                 cache_.add(invoice_id, date_sale)
 
-                results_api.append(sale)
+                results_api.append(sale_data)
 
         logger.debug(
             f"Количество новых заказов {len(results_api)}")
@@ -62,18 +62,15 @@ class OrderHandler(Handler):
     async def _dispatch(self, result: ApiResult):
         try:
             with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
-                results_api: list[InvoiceItem] = []
+                results_api: list[InvoiceData] = []
 
                 # Внутри функции меняется `results_api`!!!
                 self._collect_new_sales(result, results_api=results_api)
 
-                contexts = []
-                for sale in results_api:
-                    context = OrderHandlerResult(
-                        result_api=InvoiceData.model_validate(sale),
-                    )
-                    context.bind_api(self.api)
-                    contexts.append(context)
+                contexts = [
+                    self._bind_result(OrderHandlerResult(result_api=sale))
+                    for sale in results_api
+                ]
 
                 if self.is_warmed_up:
                     self._notify(contexts)

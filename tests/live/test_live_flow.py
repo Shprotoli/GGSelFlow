@@ -16,7 +16,16 @@ from ggsel_py.schemas.v1.messages_object import MessagesObject
 
 from ggselflow import Bot
 from ggselflow.models import OrderHandlerResult
-from ggselflow.models.api import ChatData, InvoiceData, MessageData, OrderData, UniqueCodeData
+from ggselflow.api.contexts import ContextName
+from ggselflow.models.api import (
+    ChatData,
+    ChatHistoryData,
+    InvoiceData,
+    MessageData,
+    OrderData,
+    ProductInfoData,
+    UniqueCodeData,
+)
 from ggselflow.api.calls import call_ggsel_api
 
 pytestmark = pytest.mark.live
@@ -134,3 +143,43 @@ async def test_order_contexts(api_key, token, unique_code):
         assert isinstance(code, UniqueCodeData)
         assert code.inv == ORDER_ID
         assert code.id_goods == PRODUCT_ID
+
+
+@live_test
+async def test_extended_contexts_and_shared_cache(api_key, token):
+    """
+    Что тестирует:
+        Новые ленивые контексты product_ctx и chat_history_ctx и общий кэш контекстов Bot
+        на реальном API (только GET-запросы: order_info, product_info, list_messages).
+    Порядок действий:
+        Два результата одного тестового заказа привязываются к одному ContextCache,
+        одновременно загружают order_ctx, затем prefetch загружает товар и историю чата.
+    Ожидаемый результат:
+        Оба результата получают один и тот же объект заказа (запрос выполнен один раз),
+        товар совпадает с товаром заказа, история чата разбирается в ChatHistoryData,
+        unique_code заказа совпадает с полем name ответа order_info.
+    """
+    async with live_bot(api_key, token) as bot:
+        cache = bot.subscribe.context_cache
+        results = []
+        for _ in range(2):
+            result = OrderHandlerResult(result_api=InvoiceData(
+                invoice_id=ORDER_ID,
+                date="",
+                product=dict(id=PRODUCT_ID, name="", price_rub=0, price_usd=0, price_eur=0),
+            ))
+            result.bind(bot.subscribe.api, cache)
+            results.append(result)
+
+        first, second = await asyncio.gather(results[0].order_ctx, results[1].order_ctx)
+        assert first is second
+        assert first.unique_code == first.name
+
+        await results[0].prefetch(ContextName.PRODUCT, ContextName.CHAT_HISTORY)
+        product = await results[0].product_ctx
+        history = await results[0].chat_history_ctx
+
+        assert isinstance(product, ProductInfoData)
+        assert product.id == PRODUCT_ID
+        assert isinstance(history, ChatHistoryData)
+        assert all(isinstance(message, MessageData) for message in history.messages)

@@ -6,6 +6,7 @@ import pytest
 
 from ggselflow.handlers.cache import OrderCache
 from ggselflow.handlers.order_handler import OrderHandler
+from ggselflow.models.api import InvoiceData
 from tests.helpers import async_test, invoice
 
 
@@ -28,7 +29,7 @@ def test_collect_new_sales_updates_output_and_cache(handler):
     collected = []
     handler._collect_new_sales(NS(sales=[invoice()]), collected)
 
-    assert collected == [invoice()]
+    assert collected == [InvoiceData.model_validate(invoice())]
     assert handler._cache.get(1) == "first"
 
     repeated = []
@@ -52,7 +53,7 @@ def test_collect_new_sales_accepts_changed_date_as_new_event(handler):
 
     handler._collect_new_sales(NS(sales=[invoice(1, "changed")]), changed)
 
-    assert changed == [invoice(1, "changed")]
+    assert changed == [InvoiceData.model_validate(invoice(1, "changed"))]
     assert handler._cache.get(1) == "changed"
 
 

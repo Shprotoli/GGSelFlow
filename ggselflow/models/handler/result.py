@@ -1,101 +1,123 @@
 from abc import abstractmethod
-from typing import TypedDict
+from asyncio import Lock, gather
+from collections.abc import Hashable
+from typing import Any, TypedDict
 
-from asyncio import Lock
+from ggsel_py import GgselApiMaster
 from pydantic import PrivateAttr
 
-from ggselflow.api.contexts import Context, OrderContext, UniqueCodeContext
+from ggselflow.api.contexts import Context, ContextCache, ContextName
 from ggselflow.exceptions import ErrorCode, InvalidStateException
-from ggselflow.api.calls import to_project_exception
 from ggselflow.models.base import BaseSchema
-from ggselflow.models.api import OrderData, InvoiceData, MessageData, ChatData, UniqueCodeData
+from ggselflow.models.api import (
+    ChatData,
+    ChatHistoryData,
+    InvoiceData,
+    MessageData,
+    OrderData,
+    ProductInfoData,
+    UniqueCodeData,
+)
 from ggselflow.models.handler.context_interaction import InteractionChat
+from ggselflow.models.handler.contexts import (
+    CHAT_HISTORY_CONTEXT,
+    ORDER_CONTEXT,
+    PRODUCT_CONTEXT,
+    UNIQUE_CODE_CONTEXT,
+)
 
 
 class HandlerResult(BaseSchema):
+    """
+    Результат события с ленивыми контекстами (``await result.order_ctx`` и т. д.).
+
+    Контекст загружается при первом обращении и дальше берётся из памяти результата.
+    Результаты одного Bot делят общий :py:class:`ContextCache`: два сообщения одного заказа
+    выполнят один запрос `order_info`, а одновременные обращения ждут один и тот же запрос.
+    """
     result_api: TypedDict
 
-    _order_context: OrderData | None = None
-    _unique_code_context: UniqueCodeData | None = None
-    _context_locks: dict[str, Lock] = PrivateAttr(default_factory=dict)
+    _contexts: dict[ContextName, Any] = PrivateAttr(default_factory=dict)
+    _context_keys: dict[ContextName, Hashable] = PrivateAttr(default_factory=dict)
+    _context_locks: dict[ContextName, Lock] = PrivateAttr(default_factory=dict)
+    _context_cache: ContextCache | None = PrivateAttr(default=None)
 
-    async def _get_ctx(
-            self,
-            context: type[Context],
-            model: type[BaseSchema],
-            **kwargs,
-    ):
-        title = context.CONTEXT_NAME
-        ctx = getattr(self, title)
+    def bind_context_cache(self, cache: ContextCache | None) -> None:
+        """Подключает общий кэш контекстов Bot; без него контексты кэшируются только в этом результате."""
+        self._context_cache = cache
 
-        if ctx is not None:
-            return ctx
+    def bind(self, api: GgselApiMaster, cache: ContextCache | None = None) -> None:
+        """Привязывает результат к API и кэшу контекстов обработавшего его Bot."""
+        self.bind_api(api)
+        self.bind_context_cache(cache)
 
-        lock = self._context_locks.setdefault(title, Lock())
+    async def _get_ctx(self, context: Context, key: Hashable) -> Any:
+        if context.name in self._contexts:
+            return self._contexts[context.name]
+
+        lock = self._context_locks.setdefault(context.name, Lock())
         async with lock:
-            ctx = getattr(self, title)
-            if ctx is None:
-                await self._load_ctx(context, model, **kwargs)
-                ctx = getattr(self, title)
+            if context.name not in self._contexts:
+                if self._context_cache is not None:
+                    value = await self._context_cache.get(context, self.api, key)
+                else:
+                    value = await context.fetch(self.api, key)
+                value.bind_api(self.api)
+                self._contexts[context.name] = value
+                self._context_keys[context.name] = key
 
-        return ctx
+        return self._contexts[context.name]
 
-    async def _load_ctx(
-            self,
-            context: type[Context],
-            model: type[BaseSchema],
-            **kwargs,
-    ):
-        result_api = await context.fetch(**kwargs)
+    def invalidate(self, *names: ContextName | str) -> None:
+        """
+        Сбрасывает загруженные контексты (все — без аргументов): следующее обращение
+        выполнит новый запрос. Запись общего кэша Bot по тому же ключу тоже удаляется.
+        """
+        for name in map(ContextName, names or ContextName):
+            self._contexts.pop(name, None)
+            key = self._context_keys.pop(name, None)
+            if self._context_cache is not None and key is not None:
+                self._context_cache.invalidate(name, key)
 
-        if hasattr(result_api, "content"):
-            data = result_api.content
-        elif hasattr(result_api, "__dict__"):
-            data = vars(result_api)
-        else:
-            data = result_api
-
-        try:
-            result = model.model_validate(data)
-        except Exception as error:
-            raise to_project_exception(
-                error,
-                operation=context.__name__,
-            ) from error
-
-        result.bind_api(self.api)
-        setattr(self, context.CONTEXT_NAME, result)
+    async def prefetch(self, *names: ContextName | str) -> None:
+        """Загружает несколько контекстов параллельно, например ``await result.prefetch("order", "product")``."""
+        await gather(*(getattr(self, f"{ContextName(name)}_ctx") for name in names))
 
     @property
     async def order_ctx(self) -> OrderData:
-        return await self._get_ctx(
-            OrderContext,
-            OrderData,
-            api_ctx=self.api,
-            invoice_id=self.chat_id,
-        )
+        """Полные данные заказа (`order_info`): покупатель, сумма, опции, отзыв, состояние кода."""
+        return await self._get_ctx(ORDER_CONTEXT, self.chat_id)
 
     @property
     async def unique_code_ctx(self) -> UniqueCodeData:
-        unique_code = (await self.order_ctx).name
+        """Проверка уникального кода заказа (`check_unique_code`); код берётся из `order_ctx`."""
+        unique_code = (await self.order_ctx).unique_code
         if not isinstance(unique_code, str) or not unique_code.strip():
             raise InvalidStateException(
                 "У заказа отсутствует уникальный код.",
                 code=ErrorCode.MISSING_UNIQUE_CODE,
             )
 
-        ctx = await self._get_ctx(
-            UniqueCodeContext,
-            UniqueCodeData,
-            api_ctx=self.api,
-            unique_code=unique_code,
-        )
+        return await self._get_ctx(UNIQUE_CODE_CONTEXT, unique_code)
 
-        return ctx
+    @property
+    async def product_ctx(self) -> ProductInfoData:
+        """Подробные данные товара (`product_info`): цена, наличие, описание, статистика продаж."""
+        return await self._get_ctx(PRODUCT_CONTEXT, self.product_id)
+
+    @property
+    async def chat_history_ctx(self) -> ChatHistoryData:
+        """Последние сообщения чата заказа (до 100): `list_messages` без флага `newer`."""
+        return await self._get_ctx(CHAT_HISTORY_CONTEXT, self.chat_id)
 
     @property
     @abstractmethod
     def chat_id(self) -> int:
+        raise NotImplementedError
+
+    @property
+    @abstractmethod
+    def product_id(self) -> int:
         raise NotImplementedError
 
 
@@ -110,6 +132,10 @@ class OrderHandlerResult(HandlerResult, InteractionChat):
     @property
     def chat_id(self) -> int:
         return self.result_api.invoice_id
+
+    @property
+    def product_id(self) -> int:
+        return self.result_api.product.id
 
 
 class MessageHandlerResult(HandlerResult, InteractionChat):
@@ -128,3 +154,7 @@ class MessageHandlerResult(HandlerResult, InteractionChat):
     @property
     def chat_id(self) -> int:
         return self.chat.id_i
+
+    @property
+    def product_id(self) -> int:
+        return self.chat.product

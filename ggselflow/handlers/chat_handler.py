@@ -11,6 +11,7 @@ from ggselflow.exceptions import (
     ProjectException,
     ResponseValidationException,
 )
+from ggselflow.api.contexts import ContextCache
 from ggselflow.api.calls import call_ggsel_api, parse_items, to_project_exception
 from ggselflow.typing import EmptySet, EmptyList, ChatItem
 from ggselflow.handlers.handler import Handler, RECOVERABLE_ERRORS
@@ -36,6 +37,7 @@ class ChatHandler(Handler):
             api_master: Any,
             cache: Cache,
             receive_unread_on_start: bool = False,
+            context_cache: ContextCache | None = None,
     ):
         """
         :param receive_unread_on_start:
@@ -44,7 +46,7 @@ class ChatHandler(Handler):
             ``True`` — на первой итерации доставляются все непрочитанные сообщения, чтобы проверить
             бизнес-логику на уже существующих чатах.
         """
-        super().__init__(func_api, args_api_func, api_master, cache)
+        super().__init__(func_api, args_api_func, api_master, cache, context_cache)
 
         self._receive_unread_on_start = receive_unread_on_start
         # ID последнего доставленного (или пропущенного при старте) сообщения по ID заказа.
@@ -96,8 +98,7 @@ class ChatHandler(Handler):
                         chat=chat,
                         result_api=MessageData.model_validate(message),
                     )
-                    context.bind_api(self.api)
-                    chat_contexts.append(context)
+                    chat_contexts.append(self._bind_result(context))
                 contexts.extend(chat_contexts)
             except (AttributeError, KeyError, TypeError, ValidationError):
                 retry_invoice_ids.add(invoice_id)

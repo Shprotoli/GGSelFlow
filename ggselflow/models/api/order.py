@@ -1,10 +1,9 @@
 from typing import Any
 from datetime import datetime
 
-from pydantic import Field
-from ggselflow.models.api.other import UniqueCodeStateData
+from pydantic import Field, model_validator
 
-from ggselflow.models.api.other import BuyerInfoData
+from ggselflow.models.api.other import BuyerInfoData, UniqueCodeStateData
 from ggselflow.models.base import BaseSchema
 
 
@@ -20,8 +19,17 @@ class ProductData(BaseSchema):
 class FeedbackData(BaseSchema):
     deleted: bool | None = None
     feedback: str | None = None
+    # GGSel присылает тип отзыва строкой (`positive`/`negative`)
+    feedback_type: str | None = None
     positive: bool | None = None
     comment: str | None = None
+
+    @model_validator(mode="after")
+    def _fill_positive(self) -> "FeedbackData":
+        """Заполняет совместимое поле `positive` из `feedback_type`, если API не прислал его явно."""
+        if self.positive is None and self.feedback_type is not None:
+            self.positive = self.feedback_type.lower() == "positive"
+        return self
 
 
 class OrderData(BaseSchema):
@@ -67,3 +75,11 @@ class OrderData(BaseSchema):
     profit: float | None = None
 
     external_order_id: str | None = None
+
+    @property
+    def unique_code(self) -> str | None:
+        """
+        Уникальный код заказа. `order_info` возвращает его в поле `name`:
+        это подтверждено живым тестом на реальном заказе.
+        """
+        return self.name

@@ -1,0 +1,285 @@
+"""
+Ленивые контексты результатов событий и общий кэш контекстов Bot (ggselflow/api/contexts.py).
+"""
+import asyncio
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from ggselflow.api.contexts import ContextCache, ContextName, response_data
+from ggselflow.exceptions import ExternalServiceException
+from ggselflow.handlers.cache import OrderCache
+from ggselflow.handlers.order_handler import OrderHandler
+from ggselflow.models import MessageHandlerResult, OrderHandlerResult
+from ggselflow.models.api import ChatData, ChatHistoryData, MessageData, OrderData
+from ggselflow.models.handler.contexts import ORDER_CONTEXT, PRODUCT_CONTEXT
+from tests.helpers import api_mock, async_test, chat, invoice, message
+
+PRODUCT = {"id": 7, "name": "Product", "price": 100, "num_in_stock": 3, "statistics": {"sales": 5}}
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def order_result(api, cache=None, invoice_id=1):
+    result = OrderHandlerResult(result_api=invoice(invoice_id))
+    result.bind(api, cache)
+    return result
+
+
+@async_test
+async def test_shared_cache_runs_one_request_for_concurrent_and_repeated_access():
+    """
+    Что тестирует:
+        Дедупликацию запросов общего ContextCache.
+    Порядок действий:
+        Два результата одного заказа одновременно обращаются к order_ctx, затем третий — позже.
+    Ожидаемый результат:
+        order_info вызывается один раз, все результаты получают одинаковые данные.
+    Что предотвращает:
+        Лишние запросы (и 429) при нескольких сообщениях одного заказа за итерацию.
+    """
+    api = api_mock()
+    release = asyncio.Event()
+
+    async def order_info(**kwargs):
+        await release.wait()
+        return NS(content={"content_id": 1, "name": "code"})
+
+    api.api_v1.orders.order_info.side_effect = order_info
+    cache = ContextCache()
+    first, second = order_result(api, cache), order_result(api, cache)
+
+    pending = asyncio.gather(first.order_ctx, second.order_ctx)
+    await asyncio.sleep(0)
+    release.set()
+    orders = await pending
+    third = await order_result(api, cache).order_ctx
+
+    assert [order.name for order in (*orders, third)] == ["code"] * 3
+    api.api_v1.orders.order_info.assert_awaited_once_with(invoice_id=1)
+
+
+@async_test
+async def test_shared_cache_expires_and_does_not_keep_errors():
+    """
+    Что тестирует:
+        TTL записей ContextCache и отсутствие кэширования ошибок.
+    Порядок действий:
+        Первый запрос падает, второй успешен; затем время сдвигается за TTL контекста.
+    Ожидаемый результат:
+        Ошибка не кэшируется, свежая запись переиспользуется, устаревшая загружается заново.
+    Что предотвращает:
+        «Отравление» кэша временным сбоем и бессрочно устаревшие данные заказа.
+    """
+    api = api_mock()
+    api.api_v1.orders.order_info.side_effect = [
+        httpx.ConnectError("offline"),
+        NS(content={"content_id": 1}),
+        NS(content={"content_id": 2}),
+    ]
+    clock = Clock()
+    cache = ContextCache(clock=clock)
+
+    with pytest.raises(ExternalServiceException):
+        await cache.get(ORDER_CONTEXT, api, 1)
+    assert (await cache.get(ORDER_CONTEXT, api, 1)).content_id == 1
+    clock.now = ORDER_CONTEXT.ttl - 1
+    assert (await cache.get(ORDER_CONTEXT, api, 1)).content_id == 1
+    clock.now = ORDER_CONTEXT.ttl + 1
+    assert (await cache.get(ORDER_CONTEXT, api, 1)).content_id == 2
+
+
+@async_test
+async def test_shared_cache_limits_size_and_invalidates_by_name_and_key():
+    """
+    Что тестирует:
+        Ограничение размера и выборочный сброс ContextCache.
+    Порядок действий:
+        Загружает три заказа в кэш на две записи, затем сбрасывает записи по имени и ключу.
+    Ожидаемый результат:
+        Вытесняется самый старый заказ; invalidate удаляет только указанные записи.
+    Что предотвращает:
+        Неограниченный рост памяти и сброс чужих записей.
+    """
+    api = api_mock()
+    api.api_v1.orders.order_info.side_effect = lambda invoice_id: NS(content={"content_id": invoice_id})
+    api.api_v1.products.product_info.return_value = NS(product=PRODUCT)
+    cache = ContextCache(max_size=2)
+
+    for invoice_id in (1, 2, 3):
+        await cache.get(ORDER_CONTEXT, api, invoice_id)
+    assert set(cache._entries) == {(ContextName.ORDER, 2), (ContextName.ORDER, 3)}
+
+    await cache.get(PRODUCT_CONTEXT, api, 7)
+    cache.invalidate(ContextName.ORDER, 3)
+    assert set(cache._entries) == {(ContextName.PRODUCT, 7)}
+    cache.invalidate()
+    assert not cache._entries
+
+
+@async_test
+async def test_cancelled_waiter_does_not_cancel_shared_request():
+    """
+    Что тестирует:
+        Отмену одного из ожидающих общего запроса.
+    Порядок действий:
+        Два обращения ждут один order_info; первое отменяется, затем запрос завершается ошибкой.
+    Ожидаемый результат:
+        Второе обращение получает ошибку запроса, а не CancelledError; запрос удалён из ожидающих.
+    Что предотвращает:
+        Отмену запроса, который ждут другие callback-и, и «Task exception was never retrieved».
+    """
+    api = api_mock()
+    release = asyncio.Event()
+
+    async def order_info(**kwargs):
+        await release.wait()
+        raise httpx.ConnectError("offline")
+
+    api.api_v1.orders.order_info.side_effect = order_info
+    cache = ContextCache()
+    first = asyncio.create_task(cache.get(ORDER_CONTEXT, api, 1))
+    second = asyncio.create_task(cache.get(ORDER_CONTEXT, api, 1))
+    await asyncio.sleep(0)
+    first.cancel()
+    release.set()
+
+    with pytest.raises(ExternalServiceException):
+        await second
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert not cache._pending
+
+
+@async_test
+async def test_product_and_chat_history_contexts_for_both_result_types():
+    """
+    Что тестирует:
+        Новые ленивые контексты product_ctx и chat_history_ctx.
+    Порядок действий:
+        Результат заказа и результат сообщения запрашивают товар и историю чата.
+    Ожидаемый результат:
+        product_info вызывается с ID товара (из продажи или чата), list_messages — с ID заказа и count=100;
+        модели разобраны и привязаны к API.
+    Что предотвращает:
+        Ошибки сопоставления ключей контекстов для разных типов событий.
+    """
+    api = api_mock()
+    api.api_v1.products.product_info.return_value = NS(product=PRODUCT)
+    api.api_v1.chats.list_messages.return_value = NS(messages=[message(2, "b"), message(1, "a")])
+    order = order_result(api)
+    chat_message = MessageHandlerResult(
+        chat=ChatData.model_validate(chat(5)),
+        result_api=MessageData.model_validate(message()),
+    )
+    chat_message.bind(api)
+
+    product = await order.product_ctx
+    history = await chat_message.chat_history_ctx
+    await chat_message.product_ctx
+
+    assert (product.id, product.price, product.num_in_stock, product.statistics.sales) == (7, 100, 3, 5)
+    assert product.api is api
+    assert isinstance(history, ChatHistoryData)
+    assert history.last_message.message == "b"
+    assert [item.id for item in history.buyer_messages] == [2, 1]
+    api.api_v1.products.product_info.assert_awaited_with(product_id=7)
+    assert api.api_v1.products.product_info.await_count == 2
+    api.api_v1.chats.list_messages.assert_awaited_once_with(id_i=5, count=100)
+
+
+@async_test
+async def test_invalidate_and_prefetch():
+    """
+    Что тестирует:
+        Явное обновление контекстов (invalidate) и параллельную загрузку (prefetch).
+    Порядок действий:
+        prefetch загружает заказ и товар, invalidate("order") сбрасывает заказ, invalidate() — всё.
+    Ожидаемый результат:
+        Сброшенный контекст загружается заново, несброшенный берётся из памяти результата.
+    Что предотвращает:
+        Невозможность получить актуальный статус заказа в долгоживущем callback.
+    """
+    api = api_mock()
+    api.api_v1.orders.order_info.side_effect = [NS(content={"content_id": 1}), NS(content={"content_id": 2})]
+    api.api_v1.products.product_info.return_value = NS(product=PRODUCT)
+    cache = ContextCache()
+    result = order_result(api, cache)
+
+    await result.prefetch(ContextName.ORDER, "product")
+    result.invalidate("order")
+    order = await result.order_ctx
+    await result.product_ctx
+    result.invalidate()
+
+    assert order.content_id == 2
+    assert api.api_v1.orders.order_info.await_count == 2
+    assert api.api_v1.products.product_info.await_count == 1
+    assert not result._contexts and not cache._entries
+
+
+@async_test
+async def test_order_handler_binds_results_to_bot_context_cache():
+    """
+    Что тестирует:
+        Привязку результатов обработчика к общему кэшу контекстов.
+    Порядок действий:
+        Прогретый OrderHandler получает две новые продажи одного товара; callback запрашивает product_ctx.
+    Ожидаемый результат:
+        product_info выполняется один раз на обе продажи, обе получают один объект.
+    Что предотвращает:
+        Повторные одинаковые запросы данных товара для каждой продажи.
+    """
+    api = api_mock()
+    api.api_v1.products.product_info.return_value = NS(product=PRODUCT)
+    handler = OrderHandler(AsyncMock(), {}, api, OrderCache(), context_cache=ContextCache())
+    products = []
+
+    async def callback(result):
+        products.append(await result.product_ctx)
+
+    handler.register(callback, {})
+    await handler._dispatch(NS(sales=[]))
+    await handler._dispatch(NS(sales=[invoice(1), invoice(2)]))
+    while len(products) < 2:
+        await asyncio.sleep(0)
+
+    assert products[0] is products[1]
+    api.api_v1.products.product_info.assert_awaited_once_with(product_id=7)
+
+
+def test_models_expose_unique_code_feedback_type_and_response_data():
+    """
+    Что тестирует:
+        Совместимые поля моделей и разбор ответов ggsel_py.
+    Порядок действий:
+        Разбирает заказ с feedback_type, сообщение без is_img и объект-ответ.
+    Ожидаемый результат:
+        unique_code берётся из name, positive заполняется из feedback_type, is_img допускает null,
+        response_data превращает объект ответа в словарь.
+    Что предотвращает:
+        REVIEW #08/#09: потерю типа отзыва и ошибку валидации сообщения с is_img=null.
+    """
+    order = OrderData.model_validate({
+        "content_id": 1, "name": "CODE",
+        "feedback": {"feedback": "ok", "feedback_type": "positive"},
+    })
+    negative = OrderData.model_validate({"content_id": 1, "feedback": {"feedback_type": "negative"}})
+    explicit = OrderData.model_validate({"content_id": 1, "feedback": {"feedback_type": "positive", "positive": False}})
+    seller_message = MessageData.model_validate(dict(message(), buyer=0, is_img=None))
+
+    assert order.unique_code == "CODE"
+    assert order.feedback.positive is True
+    assert negative.feedback.positive is False
+    assert explicit.feedback.positive is False
+    assert seller_message.is_img is None and not seller_message.from_buyer
+    assert response_data(NS(product=NS(id=1)), "product") == {"id": 1}
+    assert response_data({"id": 1}, "content") == {"id": 1}
