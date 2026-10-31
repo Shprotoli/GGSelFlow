@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from ggselflow.enums import EventType, Operation
 from ggselflow.api.contexts import ContextCache
+from ggselflow.filters.field import Filter, as_filter, combine
 from ggselflow.handlers.cache import Cache
 from ggselflow.api.calls import call_ggsel_api, to_project_exception
 from ggselflow.exceptions import (
@@ -95,30 +96,39 @@ class Handler(ABC):
         task.add_done_callback(self._background_tasks.discard)
         return task
 
-    def register(self, func: Callable, parameters: dict):
+    def register(self, func: Callable, filter_: Filter | Mapping | Callable | None = None):
+        """
+        Подписывает callback на события обработчика.
+
+        :param filter_: :py:class:`Filter` (например, ``F.chat.product == 1``), синхронная функция
+            ``result -> bool`` или прежний словарь параметров ``contains`` (``{"match_all": True, ...}``).
+            ``None`` — получать все события.
+        """
         if not callable(func):
             raise ValidationException(
                 "Обработчик события должен быть вызываемым объектом.",
                 code=ErrorCode.INVALID_CALLBACK,
             )
-        if not isinstance(parameters, Mapping):
+        if filter_ is not None and not isinstance(filter_, (Filter, Mapping)) and not callable(filter_):
             raise ValidationException(
-                "Параметры обработчика должны быть словарём.",
+                "Параметры обработчика должны быть фильтром или словарём.",
                 code=ErrorCode.INVALID_CALLBACK_PARAMETERS,
             )
-        self._register((func, parameters))
+        self._register((func, combine() if filter_ is None else as_filter(filter_)))
 
-    def _register(self, function_call: tuple[Callable, dict]):
+    def _register(self, function_call: tuple[Callable, Filter]):
         self._register_function.append(function_call)
 
-        logger.info(
-            f"Функция {function_call[0]} с параметрами {function_call[1]} зарегистрирована в обработчике <class: {self.__class__.__name__}>")
+        # Фильтр может содержать персональные данные (email, текст), поэтому только debug
+        logger.debug(
+            f"Функция {getattr(function_call[0], '__qualname__', function_call[0])} с фильтром "
+            f"{function_call[1]!r} зарегистрирована в обработчике <class: {self.__class__.__name__}>")
 
     def _notify(self, context: Iterable[Any]):
         for context in context:
-            for func, parameters in self._register_function:
+            for func, filter_ in self._register_function:
                 try:
-                    matches = context.contains(**parameters)
+                    matches = filter_(context)
                 except Exception as error:
                     project_error = to_project_exception(
                         error,

@@ -6,8 +6,23 @@ from typing import Any, Callable
 
 from ggselflow.exceptions import ErrorCode, ValidationException
 
-# Формат дат GGSel API, например `2026-01-31 12:00:00`
+# Формат дат условий по умолчанию, например `2026-01-31 12:00:00`.
+# Даты в ответах GGSel приходят в ISO 8601 с часовым поясом (`2026-10-31T17:13:51+03:00`)
+# и разбираются через `datetime.fromisoformat`, если не подходят под `fmt`.
 DEFAULT_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def _to_comparable(value: date, expected: date) -> tuple[date, date]:
+    """
+    Приводит дату с часовым поясом и дату без него к локальному времени без пояса:
+    условие `Date.ge("2026-01-01 00:00:00")` задаётся в локальном времени, а API присылает дату с поясом.
+    """
+    if isinstance(value, datetime) and isinstance(expected, datetime):
+        if value.tzinfo is not None and expected.tzinfo is None:
+            value = value.astimezone().replace(tzinfo=None)
+        elif value.tzinfo is None and expected.tzinfo is not None:
+            expected = expected.astimezone().replace(tzinfo=None)
+    return value, expected
 
 
 class DateCondition:
@@ -31,7 +46,10 @@ class DateCondition:
             return value
 
         if isinstance(value, str):
-            return datetime.strptime(value, fmt)
+            try:
+                return datetime.strptime(value, fmt)
+            except ValueError:
+                return datetime.fromisoformat(value)
 
         raise ValidationException(
             "Значение даты должно быть строкой, date или datetime.",
@@ -55,7 +73,7 @@ class DateCondition:
             return False
 
         try:
-            return operation(value, self.expected)
+            return operation(*_to_comparable(value, self.expected))
         except TypeError:
             return False
 

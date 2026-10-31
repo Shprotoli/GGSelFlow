@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
@@ -304,19 +304,20 @@ def test_models_accept_documented_nullable_fields_and_safe_date_comparison():
     Что тестирует:
         Обработку nullable-полей API и несопоставимых дат в фильтрах.
     Порядок действий:
-        Создаёт модели без nullable-полей и сравнивает timezone-aware дату с naive датой.
+        Создаёт модели без nullable-полей, сравнивает timezone-aware дату с naive датой
+        и datetime с date.
     Ожидаемый результат:
-        Модели создаются, а несопоставимое условие возвращает False.
+        Модели создаются; aware и naive даты сравниваются в локальном времени,
+        а несопоставимое условие (datetime и date) возвращает False.
     Что предотвращает:
         Ошибку десериализации допустимого ответа и падение callback-фильтра на датах.
     """
     assert OrderData(content_id=1).item_id is None
     assert ProductData(id=1, name="product", price_rub=1, price_usd=1, price_eur=1).price_uah is None
     assert UniqueCodeStateData().date_check is None
-    assert not (
-        Date.lt(datetime(2026, 1, 1, tzinfo=UTC))
-        == datetime(2026, 1, 1)
-    )
+    aware = datetime(2026, 1, 1, tzinfo=UTC)
+    assert Date.eq(aware) == aware.astimezone().replace(tzinfo=None)
+    assert not (Date.lt(date(2026, 1, 1)) == datetime(2026, 1, 1))
 
 
 def test_bot_and_dispatcher_reject_invalid_configuration(monkeypatch):

@@ -5,6 +5,7 @@ from ggsel_py import GgselApiMaster, AsyncGClient
 import ggselflow.globals as gg_globals
 from ggselflow.handlers import Handler, ChatHandler, OrderHandler
 from ggselflow.api.contexts import ContextCache
+from ggselflow.filters.field import Filter, combine
 from ggselflow.handlers.cache import ChatCache, OrderCache
 from ggselflow.settings import LAST_SALES_TOP, validate_credentials
 from ggselflow.logger.loggers import GLogger
@@ -31,25 +32,27 @@ class EventDispatcher:
     def subscribed(self) -> dict:
         return self._subscribed_events
 
-    def message(self, match_all=False, **match_field):
+    def message(self, *filters: Filter | Callable, match_all: bool = False, **match_field):
+        """
+        Подписка на новые сообщения в чатах заказов.
+
+        :param filters: Фильтры :py:data:`F` или функции ``result -> bool``; должны выполняться все.
+        :param match_field: Прежний формат: поиск полей по имени во всём результате (``contains``).
+        """
+        return self._decorator(self._chat_handler, combine(*filters, match_all=match_all, **match_field))
+
+    def order(self, *filters: Filter | Callable, match_all: bool = False, **match_field):
+        """Подписка на новые продажи; фильтры — как у :py:meth:`message`."""
+        return self._decorator(self._order_handler, combine(*filters, match_all=match_all, **match_field))
+
+    def _decorator(self, handler: Handler, filter_: Filter):
+        # Фильтр собирается при объявлении: ошибка в нём видна сразу, а не при первом событии
         def decorator(func: Callable):
             self._subscribe(
-                handler_title=self._chat_handler.HANDLER_TITLE,
-                handler=self._chat_handler,
+                handler_title=handler.HANDLER_TITLE,
+                handler=handler,
             )
-            self._chat_handler.register(func, {"match_all": match_all, **match_field})
-
-            return func
-
-        return decorator
-
-    def order(self, match_all=False, **match_field):
-        def decorator(func: Callable):
-            self._subscribe(
-                handler_title=self._order_handler.HANDLER_TITLE,
-                handler=self._order_handler,
-            )
-            self._order_handler.register(func, {"match_all": match_all, **match_field})
+            handler.register(func, filter_)
 
             return func
 

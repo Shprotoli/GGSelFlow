@@ -5,6 +5,7 @@
 а первая итерация обработчиков проходит без ошибок.
 """
 import asyncio
+from datetime import datetime
 from contextlib import asynccontextmanager
 from functools import wraps
 
@@ -14,7 +15,7 @@ from ggsel_py.schemas.v1.chats_object import ChatsObject
 from ggsel_py.schemas.v1.last_sales_object import LastSalesObject
 from ggsel_py.schemas.v1.messages_object import MessagesObject
 
-from ggselflow import Bot
+from ggselflow import Bot, Date, F
 from ggselflow.models import OrderHandlerResult
 from ggselflow.api.contexts import ContextName
 from ggselflow.models.api import (
@@ -183,3 +184,30 @@ async def test_extended_contexts_and_shared_cache(api_key, token):
         assert product.id == PRODUCT_ID
         assert isinstance(history, ChatHistoryData)
         assert all(isinstance(message, MessageData) for message in history.messages)
+
+
+@live_test
+async def test_field_filters_on_real_sales(api_key, token):
+    """
+    Что тестирует:
+        Фильтры F на реальных продажах (только чтение: last_sales).
+    Порядок действий:
+        Последние продажи превращаются в OrderHandlerResult; к ним применяются фильтры по товару и дате.
+    Ожидаемый результат:
+        Фильтр по ID товара совпадает ровно с продажами этого товара, фильтр по дате с Date
+        совпадает со всеми продажами не позже текущего момента, противоречивое условие — ни с одной.
+    """
+    async with live_bot(api_key, token) as bot:
+        sales = await bot.subscribe._order_handler._update()
+        results = [OrderHandlerResult(result_api=InvoiceData.model_validate(sale)) for sale in sales.sales]
+        assert results, "у тестового продавца нет последних продаж"
+
+        product_id = results[0].product_id
+        by_product = F.product.id == product_id
+        not_in_future = F.date == Date.le(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+
+        assert [result.chat_id for result in results if by_product(result)] == [
+            result.chat_id for result in results if result.result_api.product.id == product_id
+        ]
+        assert all(not_in_future(result) for result in results)
+        assert not any((by_product & ~by_product)(result) for result in results)

@@ -95,8 +95,9 @@ def test_message_filters_see_chat_and_message_fields():
         Проверяет regex по тексту, email покупателя, product чата и date_written с форматом по умолчанию
         и с явным форматом даты.
     Ожидаемый результат:
-        Regex и поля чата находятся; дата «YYYY-MM-DD» совпадает только при явном fmt,
-        иначе условие безопасно возвращает False.
+        Regex и поля чата находятся; дата «YYYY-MM-DD» не подходит под формат по умолчанию,
+        но разбирается как ISO 8601 и совпадает и с форматом по умолчанию, и с явным fmt;
+        нераспознаваемая дата безопасно возвращает False.
     Что предотвращает:
         Недоступность полей вложенного chat для фильтров сообщений и падение callback-фильтра
         на дате сообщения, формат которой отличается от формата Date по умолчанию.
@@ -109,7 +110,8 @@ def test_message_filters_see_chat_and_message_fields():
     assert result.contains(message=re.compile("ключ", re.IGNORECASE))
     assert result.contains(match_all=True, email="buyer@example.test", product=7)
     assert not result.contains(email="other@example.test")
-    assert not result.contains(date_written=Date.eq("2026-01-01 00:00:00"))
+    assert result.contains(date_written=Date.eq("2026-01-01 00:00:00"))
+    assert not result.contains(date_written=Date.eq("2026-01-02 00:00:00"))
     assert result.contains(date_written=Date.eq("2026-01-01", fmt="%Y-%m-%d"))
 
 
