@@ -160,7 +160,11 @@ class EventLoop:
             for handler_title, handler in list(self._task_queue.items()):
                 handler: Handler
 
-                logger.info(
+                if handler.is_running:
+                    # Подписка добавлена во время итерации: обработчик вернётся в реестр после неё
+                    continue
+
+                logger.debug(
                     f"Обработка события `{handler_title}` <class: {handler.__class__.__name__} | call func: update>")
 
                 self._task_queue.pop(handler_title)
@@ -206,7 +210,7 @@ class EventLoop:
     def _restore_handler(dispatch_func: Callable, task_queue_: dict) -> None:
         handler = getattr(dispatch_func, "__self__", None)
         if isinstance(handler, Handler):
-            task_queue_[handler.HANDLER_TITLE] = handler
+            handler.release(task_queue_)
 
     @staticmethod
     def _log_background_task_error(task: Task) -> None:

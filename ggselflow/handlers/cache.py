@@ -4,6 +4,9 @@ from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
 
+# Сколько маркеров продаж хранит OrderCache; окно last_sales намного меньше
+MAX_TRACKED_SALES = 10_000
+
 
 class Cache:
     def __init__(self):
@@ -32,10 +35,7 @@ class Cache:
 
     def state_and_backup_equals(self) -> bool:
         """
-        Данный метод сравнивает значения текущего состояния и значения, которые находятся в :py:attr:`Handler._state_backup`
-
-        :param key: Ключ для получения текущего значения в `state`
-        :param value: Значение, с которым хотим сравнить
+        Сравнивает текущее состояние с резервной копией :py:attr:`_state_backup`.
         """
         return self._state == self._state_backup
 
@@ -81,40 +81,15 @@ class Cache:
         Если ключ отсутствовал до вызова :py:meth:`Handler._dispatch`, он удаляется
         из :py:attr:`Handler._state`.
         """
-        logger.debug(
-            f"RECOVER BEFORE | "
-            f"_state id={id(self._state)} value={self._state} | "
-            f"_backup id={id(self._state_backup)} value={self._state_backup}"
-        )
-
         self._state = self._state_backup.copy()
-
-        logger.debug(
-            f"RECOVER AFTER | "
-            f"_state id={id(self._state)} value={self._state} | "
-            f"_backup id={id(self._state_backup)} value={self._state_backup}"
-        )
+        logger.debug(f"Кэш восстановлен из резервной копии [ключей: {len(self._state)}]")
 
     def backup_state(self):
         """
-        Метод, который сохраняет старое значение (если есть, если нет, то None)
-        события в Бэкап список (т.е. `_state_backup`)
-
-        :param key: Ключ который нужно сохранить
+        Сохраняет текущее состояние как точку восстановления для :py:meth:`recover`.
         """
-        logger.debug(
-            f"BACKUP BEFORE | "
-            f"_state id={id(self._state)} value={self._state} | "
-            f"_backup id={id(self._state_backup)} value={self._state_backup}"
-        )
-
         self._state_backup = self._state.copy()
-
-        logger.debug(
-            f"BACKUP AFTER | "
-            f"_state id={id(self._state)} value={self._state} | "
-            f"_backup id={id(self._state_backup)} value={self._state_backup}"
-        )
+        logger.debug(f"Резервная копия кэша обновлена [ключей: {len(self._state_backup)}]")
 
     def _add(self, key: Hashable, value: Any):
         self._state[key] = value
@@ -167,5 +142,17 @@ class ChatCache(Cache):
 
 
 class OrderCache(Cache):
+    def __init__(self, max_size: int = MAX_TRACKED_SALES):
+        super().__init__()
+        self._max_size = max_size
+
     def add(self, id_i: int, date_sale: str):
+        """
+        Сохраняет маркер продажи. Ключи по окну `last_sales` не удаляются, поэтому размер ограничен:
+        вытесняются самые давно добавленные продажи, давно покинувшие окно ответа.
+        """
+        # Переставляем ключ в конец словаря, чтобы вытеснялись самые старые продажи
+        self._state.pop(id_i, None)
         self._add(id_i, date_sale)
+        while len(self._state) > self._max_size:
+            self._state.pop(next(iter(self._state)))

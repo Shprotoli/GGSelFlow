@@ -189,7 +189,7 @@ async def test_producer_removes_handler_until_dispatch_returns_it():
     Что предотвращает:
         Параллельный повторный опрос одного события.
     """
-    handler = Mock()
+    handler = Mock(is_running=False)
     registry = {"order": handler}
     loop = EventLoop(0.01, registry)
     producer = asyncio.create_task(loop.producer())

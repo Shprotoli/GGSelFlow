@@ -204,3 +204,119 @@ async def test_bot_debug_option_delivers_unread_messages_from_start(api, monkeyp
         await stop(running)
 
     assert received == ["старое"]
+
+
+@async_test
+async def test_subscription_added_during_iteration_does_not_start_second_poll(api):
+    """
+    Что тестирует:
+        Повторную подписку на событие, пока его обработчик опрашивается (REVIEW #06).
+    Порядок действий:
+        Producer запускает update с незавершённым запросом; в это время реестр снова получает
+        тот же handler, как это делает EventDispatcher._subscribe при новом декораторе.
+    Ожидаемый результат:
+        Пока итерация не завершена, второй запрос не отправляется; после ответа опрос продолжается.
+    Что предотвращает:
+        Параллельный опрос одного handler и гонку изменений его кэша.
+    """
+    release = asyncio.Event()
+
+    async def slow_sales(**kwargs):
+        await release.wait()
+        return NS(sales=[])
+
+    api.api_v1.orders.last_sales.side_effect = slow_sales
+    handler = OrderHandler(api.api_v1.orders.last_sales, {"top": 25}, api, OrderCache())
+    registry = {handler.HANDLER_TITLE: handler}
+    loop = EventLoop(0.001, registry)
+    listen = asyncio.create_task(loop.listen())
+    try:
+        await spin_until(lambda: api.api_v1.orders.last_sales.await_count == 1)
+        registry[handler.HANDLER_TITLE] = handler
+        for _ in range(20):
+            await asyncio.sleep(0.001)
+        assert api.api_v1.orders.last_sales.await_count == 1
+        assert handler.is_running
+
+        release.set()
+        await spin_until(lambda: api.api_v1.orders.last_sales.await_count >= 2)
+    finally:
+        await stop(listen)
+
+
+@async_test
+async def test_callback_tasks_are_referenced_until_finished(api):
+    """
+    Что тестирует:
+        Хранение ссылок на задачи callback-функций в Handler.
+    Порядок действий:
+        Уведомляет о событии callback, который ждёт сигнала, и проверяет набор фоновых задач.
+    Ожидаемый результат:
+        Пока callback выполняется, его задача есть в Handler._background_tasks; после — удалена.
+    Что предотвращает:
+        Сборку незавершённой задачи сборщиком мусора: event loop хранит лишь слабые ссылки.
+    """
+    handler = OrderHandler(api.api_v1.orders.last_sales, {}, api, OrderCache())
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def callback(_):
+        started.set()
+        await release.wait()
+
+    handler.register(callback, {})
+    handler._notify([NS(contains=lambda **_: True)])
+    await started.wait()
+    assert len(handler._background_tasks) == 1
+
+    release.set()
+    await spin_until(lambda: not handler._background_tasks)
+
+
+@async_test
+async def test_cancelled_dispatch_restores_cache(api):
+    """
+    Что тестирует:
+        Откат кэша при отмене незавершённого dispatch (REVIEW #05).
+    Порядок действий:
+        Прогревает OrderHandler, затем отменяет dispatch, который успел записать маркер новой продажи.
+    Ожидаемый результат:
+        CancelledError распространяется, кэш возвращается к состоянию последней успешной итерации.
+    Что предотвращает:
+        Потерю события: маркер необработанной продажи остался бы в кэше и подавил бы её навсегда.
+    """
+    handler = OrderHandler(api.api_v1.orders.last_sales, {}, api, OrderCache())
+    await handler._dispatch(NS(sales=[invoice(1)]))
+    blocked = asyncio.Event()
+
+    async def blocking_dispatch(result):
+        handler._cache.add(2, "new")
+        await blocked.wait()
+
+    handler._dispatch = blocking_dispatch
+    task = asyncio.create_task(handler._dispatch_safely(NS(sales=[])))
+    await spin_until(lambda: handler._cache.has_key(2))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert handler._cache._state == {1: "first"}
+
+
+def test_order_cache_evicts_oldest_sales_over_limit():
+    """
+    Что тестирует:
+        Ограничение размера OrderCache (REVIEW #20).
+    Порядок действий:
+        Добавляет в кэш с лимитом 2 три продажи, повторно обновляя первую.
+    Ожидаемый результат:
+        Вытесняется давно не обновлявшаяся продажа, свежие маркеры сохраняются.
+    Что предотвращает:
+        Неограниченный рост памяти долго работающего бота.
+    """
+    cache = OrderCache(max_size=2)
+    cache.add(1, "a")
+    cache.add(2, "b")
+    cache.add(1, "a")
+    cache.add(3, "c")
+
+    assert cache._state == {1: "a", 3: "c"}

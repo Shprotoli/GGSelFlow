@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 from asyncio import CancelledError, create_task, Task
 from functools import partial
 from inspect import isawaitable
-from typing import Callable, Any, Iterable, Mapping
+from typing import Callable, Any, Coroutine, Iterable, Mapping
 
 from ggsel_py import GgselApiMaster
 from ggsel_py.tools.handlers import ApiResult
@@ -47,8 +47,20 @@ class Handler(ABC):
 
         self._cache = cache
 
+        # Обработчик опрашивается: от update до возврата в реестр (dispatch или ошибка update)
+        self._running = False
+        # Сильные ссылки на фоновые задачи: event loop хранит только слабые, и без них
+        # незавершённая задача (update, dispatch, callback) может быть собрана сборщиком мусора
+        self._background_tasks: set[Task] = set()
+
+    @property
+    def is_running(self) -> bool:
+        """``True``, пока итерация опроса не завершена и обработчик не возвращён в реестр."""
+        return self._running
+
     def update(self, callback: Callable):
-        task = create_task(self._update())
+        self._running = True
+        task = self._spawn(self._update())
         task.add_done_callback(
             partial(
                 callback,
@@ -57,12 +69,20 @@ class Handler(ABC):
         )
 
     def dispatch(self, result_main: ApiResult, task_queue_: dict):
-        task = create_task(self._dispatch_safely(result_main))
+        task = self._spawn(self._dispatch_safely(result_main))
+        task.add_done_callback(lambda _: self.release(task_queue_))
 
-        def add_in_task_queue(_: Task):
-            task_queue_[self.HANDLER_TITLE] = self
+    def release(self, task_queue_: dict):
+        """Завершает итерацию опроса и возвращает обработчик в реестр подписок."""
+        self._running = False
+        task_queue_[self.HANDLER_TITLE] = self
 
-        task.add_done_callback(add_in_task_queue)
+    def _spawn(self, coroutine: Coroutine) -> Task:
+        """Запускает фоновую задачу и хранит ссылку на неё до завершения."""
+        task = create_task(coroutine)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
 
     def register(self, func: Callable, parameters: dict):
         if not callable(func):
@@ -100,7 +120,7 @@ class Handler(ABC):
                     continue
 
                 if matches:
-                    create_task(self._run_callback(func, context))
+                    self._spawn(self._run_callback(func, context))
 
     @property
     def is_warmed_up(self) -> bool:
@@ -154,6 +174,8 @@ class Handler(ABC):
         try:
             await self._dispatch(result)
         except CancelledError:
+            # Незавершённая итерация не должна оставить кэш с маркерами необработанных событий
+            self._cache.recover()
             raise
         except Exception as error:
             self._recover_after_error(
