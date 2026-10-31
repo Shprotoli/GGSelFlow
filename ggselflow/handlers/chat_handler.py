@@ -1,5 +1,5 @@
-from asyncio import gather
-from typing import Coroutine
+from asyncio import CancelledError, gather
+from typing import Any, Callable, Coroutine
 
 from pydantic import ValidationError
 from ggsel_py.schemas.v1.messages_object import MessagesObject
@@ -12,16 +12,44 @@ from ggselflow.exceptions import (
 from ggselflow.other.tool.project.validation import call_ggsel_api, to_project_exception
 from ggselflow.other.typing import EmptySet, EmptyList, ChatItem
 from ggselflow.handlers.handler import Handler
-from ggselflow.handlers.cache import ChatCache
+from ggselflow.handlers.cache import Cache, ChatCache
 from ggselflow.other.logger.loggers import GLogger, TimeLogger
 from ggselflow.other.models import MessageHandlerResult
 from ggselflow.other.models.api import ChatData, MessageData
 
 logger = GLogger(__name__)
 
+# Сколько чатов помнят ID последнего доставленного сообщения; самые старые записи вытесняются
+MAX_TRACKED_CHATS = 10_000
+
 
 class ChatHandler(Handler):
     HANDLER_TITLE = "chats"
+
+    def __init__(
+            self,
+            func_api: Callable,
+            args_api_func: dict,
+            api_master: Any,
+            cache: Cache,
+            receive_unread_on_start: bool = False,
+    ):
+        """
+        :param receive_unread_on_start:
+            Режим отладки. ``False`` (по умолчанию) — доставляются только сообщения, пришедшие после запуска:
+            непрочитанные сообщения из первого снимка чатов запоминаются без уведомлений.
+            ``True`` — на первой итерации доставляются все непрочитанные сообщения, чтобы проверить
+            бизнес-логику на уже существующих чатах.
+        """
+        super().__init__(func_api, args_api_func, api_master, cache)
+
+        self._receive_unread_on_start = receive_unread_on_start
+        # ID последнего доставленного (или пропущенного при старте) сообщения по ID заказа.
+        # `list_messages(newer=True)` возвращает все непрочитанные сообщения чата, а не только новые,
+        # поэтому без этой отметки старые непрочитанные приходили бы повторно с каждым новым сообщением.
+        self._last_message_ids: dict[int, int] = {}
+        # Чаты первого снимка, чьи непрочитанные сообщения пришли до запуска; `None` — снимка ещё не было
+        self._startup_invoice_ids: set[int] | None = None
 
     def _build_message_contexts(
             self,
@@ -146,6 +174,80 @@ class ChatHandler(Handler):
 
         return chats_info, messages_tasks
 
+    def _remember_startup_chats(self, last_events_invoice_ids: set[int]):
+        """
+        Запоминает чаты первого снимка: их непрочитанные сообщения пришли до запуска и не доставляются.
+        Чат, исчезнувший из непрочитанных, больше не считается стартовым: его старые сообщения прочитаны.
+        """
+        if self._startup_invoice_ids is None:
+            self._startup_invoice_ids = set() if self._receive_unread_on_start else set(last_events_invoice_ids)
+        else:
+            self._startup_invoice_ids &= last_events_invoice_ids
+
+    def _select_new_messages(
+            self,
+            invoice_id: int,
+            contexts: list[MessageHandlerResult],
+    ) -> list[MessageHandlerResult]:
+        """
+        Оставляет сообщения, которые ещё не доставлялись, и сдвигает отметку последнего сообщения чата.
+
+        Для чата из первого снимка (сообщения до запуска) отметка только запоминается, без уведомлений.
+        """
+        last_message_id = self._last_message_ids.get(invoice_id)
+        new_contexts = sorted(
+            (
+                context for context in contexts
+                if last_message_id is None or context.result_api.id > last_message_id
+            ),
+            key=lambda context: context.result_api.id,
+        )
+
+        if new_contexts:
+            # Переставляем ключ в конец словаря, чтобы вытеснялись давно неактивные чаты
+            self._last_message_ids.pop(invoice_id, None)
+            self._last_message_ids[invoice_id] = new_contexts[-1].result_api.id
+            while len(self._last_message_ids) > MAX_TRACKED_CHATS:
+                self._last_message_ids.pop(next(iter(self._last_message_ids)))
+
+        if invoice_id in self._startup_invoice_ids:
+            self._startup_invoice_ids.discard(invoice_id)
+            if new_contexts:
+                logger.info(
+                    f"Пропущено {len(new_contexts)} непрочитанных сообщений, полученных до запуска [ID заказа: {invoice_id}]"
+                )
+            return []
+
+        return new_contexts
+
+    async def _process_chat(
+            self,
+            invoice_id: int,
+            chat: ChatData,
+            messages_request: Coroutine,
+    ) -> bool:
+        """
+        Получает сообщения одного чата и сразу уведомляет о новых, не дожидаясь остальных чатов.
+
+        :return: ``True``, если сообщения чата получены и разобраны; ``False`` — чат нужно запросить повторно.
+        """
+        try:
+            messages = await messages_request
+        except CancelledError:
+            raise
+        except ProjectException as error:
+            logger.warning(
+                f"Не удалось получить сообщения чата заказа {invoice_id} [{error.code}], повторим на следующем опросе"
+            )
+            return False
+
+        contexts, retry_invoice_ids = self._build_message_contexts([invoice_id], [chat], [messages])
+        if retry_invoice_ids:
+            return False
+
+        self._notify(self._select_new_messages(invoice_id, contexts))
+        return True
+
     async def _dispatch(self, result: ApiResult):
         cache_: ChatCache = self._cache
 
@@ -153,6 +255,7 @@ class ChatHandler(Handler):
             with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
                 last_events_invoice_ids = set()
                 new_events_invoice_ids = []
+                state_before = cache_.snapshot()
 
                 # Внутри функции меняется `last_events_invoice_ids` и `new_events_invoice_ids`!!!
                 chats_info, messages_tasks = self._prepare_new_chat_requests(
@@ -160,19 +263,24 @@ class ChatHandler(Handler):
                     last_events=last_events_invoice_ids,
                     new_events=new_events_invoice_ids,
                 )
+                self._remember_startup_chats(last_events_invoice_ids)
 
-                messages = await gather(*messages_tasks)
-                messages_contexts, retry_invoice_ids = self._build_message_contexts(
-                    new_events_invoice_ids, chats_info, messages,
-                )
+                # Чаты обрабатываются независимо: сбой одного не отменяет уже полученные сообщения других
+                processed = await gather(*(
+                    self._process_chat(invoice_id, chat, request)
+                    for invoice_id, chat, request in zip(new_events_invoice_ids, chats_info, messages_tasks)
+                ))
+                retry_invoice_ids = {
+                    invoice_id
+                    for invoice_id, is_processed in zip(new_events_invoice_ids, processed)
+                    if not is_processed
+                }
 
+                # Маркер чата откатывается к прежнему значению, чтобы следующий опрос запросил его снова
                 for invoice_id in retry_invoice_ids:
-                    cache_.delete(invoice_id)
+                    cache_.rollback_key(invoice_id, state_before)
 
                 cache_.sync_state(last_events_invoice_ids)
-
-                if self.is_warmed_up:
-                    self._notify(messages_contexts)
         except (ProjectException, AttributeError, KeyError, TypeError, ValueError, ValidationError) as error:
             self._recover_after_error(
                 to_project_exception(error, operation=self.HANDLER_TITLE),

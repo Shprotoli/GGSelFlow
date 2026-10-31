@@ -148,13 +148,14 @@ async def test_dispatch_warms_up_notifies_changed_chat_and_syncs_cache(handler, 
     """
     callback = AsyncMock()
     handler.register(callback, {})
-    api.api_v1.chats.list_messages.return_value = NS(messages=[message()])
+    api.api_v1.chats.list_messages.return_value = NS(messages=[message(1, "old")])
 
     await handler._dispatch(NS(items=[chat()]))
     await asyncio.sleep(0)
     callback.assert_not_awaited()
     assert handler.is_warmed_up
 
+    api.api_v1.chats.list_messages.return_value = NS(messages=[message(2)])
     await handler._dispatch(NS(items=[chat(last_message="next")]))
     await asyncio.sleep(0)
     callback.assert_awaited_once()
@@ -344,3 +345,190 @@ async def test_invalid_chat_does_not_leave_unawaited_message_requests(handler, a
         release_dropped_requests(logger)
 
     assert not [warning for warning in caught if "never awaited" in str(warning.message)]
+
+
+@async_test
+async def test_unread_messages_from_before_start_are_not_delivered_again(handler, api):
+    """
+    Что тестирует:
+        Отсутствие повторного уведомления: list_messages(newer=True) возвращает все непрочитанные
+        сообщения чата, включая уже доставленные и полученные до запуска.
+    Порядок действий:
+        При старте в чате непрочитано сообщение 1; затем приходит 2 (ответ содержит 1 и 2),
+        затем 3 (ответ содержит 1, 2 и 3).
+    Ожидаемый результат:
+        Сообщение 1 не доставляется, 2 и 3 доставляются по одному разу.
+    Что предотвращает:
+        Повторную доставку старых непрочитанных сообщений при каждом новом сообщении в чате.
+    """
+    callback = AsyncMock()
+    handler.register(callback, {})
+    list_messages = api.api_v1.chats.list_messages
+
+    list_messages.return_value = NS(messages=[message(1, "до запуска")])
+    await handler._dispatch(NS(items=[chat(last_message="a")]))
+    list_messages.return_value = NS(messages=[message(1, "до запуска"), message(2, "второе")])
+    await handler._dispatch(NS(items=[chat(last_message="b")]))
+    list_messages.return_value = NS(messages=[message(3, "третье"), message(2, "второе"), message(1, "до запуска")])
+    await handler._dispatch(NS(items=[chat(last_message="c")]))
+    await asyncio.sleep(0)
+
+    assert [call.args[0].message for call in callback.await_args_list] == ["второе", "третье"]
+
+
+@async_test
+async def test_chat_that_appears_after_start_is_delivered_without_warm_up(handler, api):
+    """
+    Что тестирует:
+        Доставку сообщений чата, которого не было среди непрочитанных при запуске.
+    Порядок действий:
+        Первый снимок пуст, следующий содержит новый чат с сообщением.
+    Ожидаемый результат:
+        Сообщение доставляется сразу: оно пришло после запуска.
+    Что предотвращает:
+        Потерю сообщений, пришедших между первым и вторым опросом.
+    """
+    callback = AsyncMock()
+    handler.register(callback, {})
+    api.api_v1.chats.list_messages.return_value = NS(messages=[message(7, "новое")])
+
+    await handler._dispatch(NS(items=[]))
+    await handler._dispatch(NS(items=[chat()]))
+    await asyncio.sleep(0)
+
+    callback.assert_awaited_once()
+    assert callback.await_args.args[0].message == "новое"
+
+
+@async_test
+async def test_debug_mode_delivers_unread_messages_on_start_once(api):
+    """
+    Что тестирует:
+        Режим отладки receive_unread_on_start=True.
+    Порядок действий:
+        При старте в чате два непрочитанных сообщения; затем снимок меняется, ответ API тот же.
+    Ожидаемый результат:
+        Оба сообщения доставляются на первой итерации и не повторяются на следующей.
+    Что предотвращает:
+        Невозможность проверить бизнес-логику на существующих непрочитанных сообщениях
+        и повторную доставку в режиме отладки.
+    """
+    handler = ChatHandler(AsyncMock(), {}, api, ChatCache(), receive_unread_on_start=True)
+    callback = AsyncMock()
+    handler.register(callback, {})
+    api.api_v1.chats.list_messages.return_value = NS(messages=[message(1, "a"), message(2, "b")])
+
+    await handler._dispatch(NS(items=[chat(last_message="x")]))
+    await handler._dispatch(NS(items=[chat(last_message="y")]))
+    await asyncio.sleep(0)
+
+    assert [call.args[0].message for call in callback.await_args_list] == ["a", "b"]
+
+
+@async_test
+async def test_failed_chat_does_not_discard_messages_of_other_chats(handler, api):
+    """
+    Что тестирует:
+        Независимую обработку чатов одной итерации.
+    Порядок действий:
+        После пустого стартового снимка приходят два чата; запрос сообщений первого падает.
+    Ожидаемый результат:
+        Сообщение второго чата доставляется сразу, маркер первого откатывается,
+        и на следующем опросе запрашивается только первый чат.
+    Что предотвращает:
+        Повторные запросы и задержку доставки всех чатов из-за сбоя одного из них.
+    """
+    callback = AsyncMock()
+    handler.register(callback, {})
+    list_messages = api.api_v1.chats.list_messages
+
+    async def messages(id_i, newer):
+        if id_i == 1 and list_messages.await_count == 1:
+            raise httpx.ConnectError("offline")
+        return NS(messages=[message(id_i * 10, f"chat {id_i}")])
+
+    list_messages.side_effect = messages
+
+    await handler._dispatch(NS(items=[]))
+    await handler._dispatch(NS(items=[chat(1), chat(2)]))
+    await asyncio.sleep(0)
+    assert [call.args[0].message for call in callback.await_args_list] == ["chat 2"]
+    assert handler._cache.get(1) is None and handler._cache.get(2) == "first"
+
+    await handler._dispatch(NS(items=[chat(1), chat(2)]))
+    await asyncio.sleep(0)
+    assert [call.args[0].message for call in callback.await_args_list] == ["chat 2", "chat 1"]
+    assert list_messages.await_count == 3
+
+
+@async_test
+async def test_chat_read_by_seller_and_reopened_delivers_only_new_message(handler, api):
+    """
+    Что тестирует:
+        Чат, бывший непрочитанным при запуске, прочитан продавцом и снова получил сообщение.
+    Порядок действий:
+        Стартовый снимок с чатом, затем пустой снимок, затем чат с новым сообщением.
+    Ожидаемый результат:
+        Новое сообщение доставляется один раз.
+    Что предотвращает:
+        Пропуск сообщения из-за того, что чат ошибочно остался «стартовым».
+    """
+    callback = AsyncMock()
+    handler.register(callback, {})
+    list_messages = api.api_v1.chats.list_messages
+
+    list_messages.return_value = NS(messages=[message(1, "старое")])
+    await handler._dispatch(NS(items=[chat(last_message="a")]))
+    await handler._dispatch(NS(items=[]))
+    list_messages.return_value = NS(messages=[message(2, "новое")])
+    await handler._dispatch(NS(items=[chat(last_message="b")]))
+    await asyncio.sleep(0)
+
+    callback.assert_awaited_once()
+    assert callback.await_args.args[0].message == "новое"
+
+
+@async_test
+async def test_message_id_marks_are_bounded_and_startup_chat_without_messages_is_released(handler, api, monkeypatch):
+    """
+    Что тестирует:
+        Ограничение памяти отметок ID сообщений и стартовый чат без непрочитанных сообщений в ответе.
+    Порядок действий:
+        Ограничивает число отметок одной записью; стартовый чат 1 отвечает пустым списком,
+        затем приходят сообщения в чатах 2 и 1.
+    Ожидаемый результат:
+        Хранится только отметка последнего активного чата; сообщение чата 1 после запуска доставляется.
+    Что предотвращает:
+        Неограниченный рост памяти и вечное «стартовое» состояние чата с пустым ответом API.
+    """
+    monkeypatch.setattr("ggselflow.handlers.chat_handler.MAX_TRACKED_CHATS", 1)
+    callback = AsyncMock()
+    handler.register(callback, {})
+    list_messages = api.api_v1.chats.list_messages
+
+    list_messages.return_value = NS(messages=[])
+    await handler._dispatch(NS(items=[chat(1, last_message="a")]))
+    list_messages.side_effect = lambda id_i, newer: NS(messages=[message(id_i * 10, f"chat {id_i}")])
+    await handler._dispatch(NS(items=[chat(1, last_message="b"), chat(2)]))
+    await asyncio.sleep(0)
+
+    assert sorted(call.args[0].message for call in callback.await_args_list) == ["chat 1", "chat 2"]
+    assert len(handler._last_message_ids) == 1
+
+
+@async_test
+async def test_cancelled_message_request_cancels_dispatch(handler, api):
+    """
+    Что тестирует:
+        Распространение отмены из запроса сообщений чата.
+    Порядок действий:
+        Запрос list_messages завершается CancelledError.
+    Ожидаемый результат:
+        _dispatch отменяется, а не считает чат обычным сбоем.
+    Что предотвращает:
+        Зависание остановки бота из-за проглоченной отмены.
+    """
+    api.api_v1.chats.list_messages.side_effect = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await handler._dispatch(NS(items=[chat()]))

@@ -55,7 +55,11 @@ async def test_bot_delivers_each_new_event_once_and_answers_through_its_api(bot,
         NS(items=[chat(1, last_message="old")]),
         NS(items=[chat(1, last_message="new")]),
     )
-    chats_api.list_messages.return_value = NS(messages=[message(5, "где мой ключ?")])
+    # Непрочитанное до запуска сообщение 4 возвращается и вместе с новым: оно не должно доставляться
+    chats_api.list_messages.side_effect = snapshots(
+        NS(messages=[message(4, "старое")]),
+        NS(messages=[message(4, "старое"), message(5, "где мой ключ?")]),
+    )
     orders_api.last_sales.side_effect = snapshots(
         NS(sales=[invoice(1)]),
         NS(sales=[invoice(1), invoice(2)]),
@@ -166,3 +170,37 @@ async def test_slow_callback_does_not_block_polling_or_repeat_delivery(api):
         await stop(listening)
 
     assert started == [1]
+
+
+@async_test
+async def test_bot_debug_option_delivers_unread_messages_from_start(api, monkeypatch):
+    """
+    Что тестирует:
+        Передачу Bot(receive_unread_on_start=True) до ChatHandler через EventDispatcher.
+    Порядок действий:
+        Запускает бота, у которого при старте в чате уже есть непрочитанное сообщение.
+    Ожидаемый результат:
+        Сообщение доставляется один раз, несмотря на то что пришло до запуска.
+    Что предотвращает:
+        Недоступность режима отладки бизнес-логики на существующих непрочитанных сообщениях.
+    """
+    monkeypatch.setattr(dispatcher_module, "AsyncGClient", Mock())
+    monkeypatch.setattr(dispatcher_module, "GgselApiMaster", Mock(return_value=api))
+    monkeypatch.setattr(bot_module.ApiLimiter, "configure", Mock())
+    bot = Bot("key", "token", delay=0.001, receive_unread_on_start=True)
+    chats_api = api.api_v1.chats
+    chats_api.list_chats.return_value = NS(items=[chat(1, last_message="old")])
+    chats_api.list_messages.return_value = NS(messages=[message(4, "старое")])
+    received = []
+
+    @bot.subscribe.message()
+    async def on_message(result):
+        received.append(result.message)
+
+    running = asyncio.create_task(bot.run())
+    try:
+        await spin_until(lambda: received and chats_api.list_chats.await_count >= 4)
+    finally:
+        await stop(running)
+
+    assert received == ["старое"]

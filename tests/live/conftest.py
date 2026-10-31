@@ -36,6 +36,13 @@ def load_env_file(path: Path) -> None:
 load_env_file(ENV_FILE)
 
 
+class Secret(str):
+    """Строка с ключом, которую pytest не выводит в traceback: repr скрывает значение."""
+
+    def __repr__(self) -> str:
+        return "'***'"
+
+
 def env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
@@ -65,14 +72,14 @@ def isolate(monkeypatch):
 def api_key() -> str:
     if not env("GGSEL_API_KEY"):
         pytest.skip("не задан GGSEL_API_KEY (.env.test)")
-    return env("GGSEL_API_KEY")
+    return Secret(env("GGSEL_API_KEY"))
 
 
 @pytest.fixture(scope="session")
 def token() -> str:
     """Токен V1: `GGSEL_TOKEN` или полученный через `api_login` по `GGSEL_SELLER_ID` + `GGSEL_API_SECRET`."""
     if env("GGSEL_TOKEN"):
-        return env("GGSEL_TOKEN")
+        return Secret(env("GGSEL_TOKEN"))
 
     seller_id, secret = env("GGSEL_SELLER_ID"), env("GGSEL_API_SECRET")
     if not (seller_id and secret):
@@ -83,7 +90,7 @@ def token() -> str:
     result = GgselApiV1().api_login.api_login(int(seller_id), timestamp, sign)
 
     assert isinstance(result, TokenObject), f"api_login вернул {type(result).__name__}"
-    return result.token
+    return Secret(result.token)
 
 
 @pytest.fixture(scope="session")

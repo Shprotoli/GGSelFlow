@@ -42,6 +42,17 @@ class Cache:
         for key in keys:
             self.delete(key)
 
+    def snapshot(self) -> dict:
+        """Возвращает копию текущего состояния для точечного отката через :py:meth:`rollback_key`."""
+        return self._state.copy()
+
+    def rollback_key(self, key: Hashable, snapshot: dict):
+        """Возвращает значение ключа из `snapshot`; если ключа там не было, удаляет его."""
+        if key in snapshot:
+            self._state[key] = snapshot[key]
+        else:
+            self.delete(key)
+
     def recover(self):
         """
         Восстанавливает состояние атрибута :py:attr:`Handler._state`, существовавшее

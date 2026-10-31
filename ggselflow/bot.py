@@ -26,14 +26,24 @@ class Bot:
             event_dispatcher_instance: Type[EventDispatcher] = EventDispatcher,
 
             debug: bool = False,
+            receive_unread_on_start: bool = False,
     ):
+        """
+        :param receive_unread_on_start:
+            Режим отладки обработчика сообщений. По умолчанию доставляются только сообщения,
+            пришедшие после запуска; ``True`` — при запуске доставляются и все уже непрочитанные.
+        """
         self._validate_configuration(api_key, token, delay)
 
         if debug:
             dictConfig(LOGGING_CONFIG)
             logger_config.ENABLE_TIME_LOGGER = True
 
-        self._events_dispatcher = event_dispatcher_instance(api_key=api_key, token=token)
+        self._events_dispatcher = event_dispatcher_instance(
+            api_key=api_key,
+            token=token,
+            receive_unread_on_start=receive_unread_on_start,
+        )
         self._init_event_loop(event_loop_instance=event_loop_instance, delay=delay)
 
     @property

@@ -18,10 +18,11 @@ class EventDispatcher:
             self,
             api_key: str,
             token: str,
+            receive_unread_on_start: bool = False,
     ):
         self._validate_credentials(api_key, token)
         self._init_api(api_key, token)
-        self._init_handlers()
+        self._init_handlers(receive_unread_on_start)
 
         self._subscribed_events = {}
 
@@ -62,14 +63,15 @@ class EventDispatcher:
 
         logger.info(f"Зарегистрировано новое событие `{handler_title}` <class: {handler.__class__.__name__}>")
 
-    def _init_handlers(self):
+    def _init_handlers(self, receive_unread_on_start: bool = False):
         self._chat_handler = ChatHandler(
             self._api_v1.chats.list_chats,
             {
                 "filter_new": True,
             },
             self.api,
-            ChatCache()
+            ChatCache(),
+            receive_unread_on_start=receive_unread_on_start,
         )
         self._order_handler = OrderHandler(
             self._api_v1.orders.last_sales,
