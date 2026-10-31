@@ -313,13 +313,6 @@ async def test_invalid_chat_in_snapshot_rolls_back_new_markers_of_valid_chats(ha
     assert callback.await_args.args[0].chat_id == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Известный дефект: _prepare_new_chat_requests создаёт корутины list_messages до проверки "
-        "всех чатов и не закрывает их при ResponseValidationException."
-    ),
-)
 @async_test
 async def test_invalid_chat_does_not_leave_unawaited_message_requests(handler, api, monkeypatch):
     """
@@ -329,8 +322,8 @@ async def test_invalid_chat_does_not_leave_unawaited_message_requests(handler, a
         Передаёт снимок из корректного чата и повреждённого элемента, собирает мусор
         и перехватывает RuntimeWarning.
     Ожидаемый результат:
-        Предупреждений «coroutine ... was never awaited» нет. Сейчас тест помечен xfail(strict=True):
-        после исправления дефекта он начнёт проходить и потребует снять отметку.
+        Предупреждений «coroutine ... was never awaited» нет: снимок разбирается целиком
+        (parse_items) до создания первой корутины list_messages.
     Что предотвращает:
         Шум RuntimeWarning в логах продакшена и ложные падения тестов при filterwarnings=error.
         Реальный запрос не отправляется: корутина ggsel_py не запускается.

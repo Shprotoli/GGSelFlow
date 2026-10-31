@@ -17,6 +17,10 @@ class Cache:
         """Проверяет наличие маркера, не смешивая пустое значение с отсутствием."""
         return key in self._state
 
+    def is_changed(self, key: Hashable, value: Any) -> bool:
+        """Возвращает ``True``, если маркера нет или он отличается от `value`: событие новое."""
+        return not self.has_key(key) or not self.value_equals(key, value)
+
     def value_equals(self, key: Hashable, value: Any) -> bool:
         """
         Данный метод сравнивает переданное значение и значение, которое находится в :py:attr:`Handler._state`

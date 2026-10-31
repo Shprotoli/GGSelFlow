@@ -5,7 +5,7 @@ from asyncio import Lock
 from pydantic import PrivateAttr
 
 from ggselflow.api.contexts import Context, OrderContext, UniqueCodeContext
-from ggselflow.exceptions import InvalidStateException
+from ggselflow.exceptions import ErrorCode, InvalidStateException
 from ggselflow.api.calls import to_project_exception
 from ggselflow.models.base import BaseSchema
 from ggselflow.models.api import OrderData, InvoiceData, MessageData, ChatData, UniqueCodeData
@@ -81,7 +81,7 @@ class HandlerResult(BaseSchema):
         if not isinstance(unique_code, str) or not unique_code.strip():
             raise InvalidStateException(
                 "У заказа отсутствует уникальный код.",
-                code="MISSING_UNIQUE_CODE",
+                code=ErrorCode.MISSING_UNIQUE_CODE,
             )
 
         ctx = await self._get_ctx(

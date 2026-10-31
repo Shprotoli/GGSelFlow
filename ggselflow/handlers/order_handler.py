@@ -1,12 +1,12 @@
 from ggsel_py.tools.handlers import ApiResult
-from pydantic import ValidationError
 
-from ggselflow.exceptions import ProjectException, ResponseValidationException
-from ggselflow.api.calls import to_project_exception
+from ggselflow.enums import EventType, Operation
+from ggselflow.exceptions import ErrorCode
+from ggselflow.api.calls import parse_items, to_project_exception
 from ggselflow.typing import EmptyList, InvoiceItem
 from ggselflow.logger.loggers import GLogger, TimeLogger
 from ggselflow.handlers.cache import OrderCache
-from ggselflow.handlers.handler import Handler
+from ggselflow.handlers.handler import Handler, RECOVERABLE_ERRORS
 from ggselflow.models import OrderHandlerResult
 from ggselflow.models.api import InvoiceData
 
@@ -14,7 +14,8 @@ logger = GLogger(__name__)
 
 
 class OrderHandler(Handler):
-    HANDLER_TITLE = "order"
+    HANDLER_TITLE = EventType.ORDER
+    API_OPERATION = Operation.LAST_SALES
 
     def _collect_new_sales(
             self,
@@ -35,26 +36,19 @@ class OrderHandler(Handler):
         """
         cache_: OrderCache = self._cache
         sales: list[InvoiceItem] = result.sales
-        if not isinstance(sales, list):
-            raise ResponseValidationException(
-                "GGSel API вернул список продаж в неверном формате.",
-                code="INVALID_SALES_RESPONSE",
-            )
+        sales_data = parse_items(
+            sales,
+            InvoiceData,
+            list_code=ErrorCode.INVALID_SALES_RESPONSE,
+            item_code=ErrorCode.INVALID_SALE_ITEM,
+            subject="продаж",
+        )
 
-        for sale in sales:
-            try:
-                sale_data = InvoiceData.model_validate(sale)
-            except ValidationError as error:
-                raise ResponseValidationException(
-                    "GGSel API вернул продажу в неверном формате.",
-                    code="INVALID_SALE_ITEM",
-                    cause=error,
-                ) from error
-
+        for sale, sale_data in zip(sales, sales_data):
             invoice_id = sale_data.invoice_id
             date_sale = sale_data.date
 
-            if not cache_.has_key(invoice_id) or not cache_.value_equals(invoice_id, date_sale):
+            if cache_.is_changed(invoice_id, date_sale):
                 logger.info(
                     f"Обнаружен новый заказ [invoice_id: {invoice_id} | Дата: {date_sale}]")
 
@@ -83,7 +77,7 @@ class OrderHandler(Handler):
 
                 if self.is_warmed_up:
                     self._notify(contexts)
-        except (ProjectException, AttributeError, KeyError, TypeError, ValueError, ValidationError) as error:
+        except RECOVERABLE_ERRORS as error:
             self._recover_after_error(
                 to_project_exception(error, operation=self.HANDLER_TITLE),
                 logger,

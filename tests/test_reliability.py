@@ -33,6 +33,7 @@ from ggselflow.models.api.order import ProductData
 from ggselflow.models.api.other import UniqueCodeStateData
 from ggselflow.api.calls import require_api, api_error_from_status, call_ggsel_api, to_project_exception
 from ggselflow.filters import Date
+from ggselflow.settings import validate_credentials, validate_limit
 from tests.helpers import api_mock, async_test, chat, invoice, message, spin_until
 
 
@@ -349,11 +350,11 @@ def test_bot_and_dispatcher_reject_invalid_configuration(monkeypatch):
 
     for api_key, token, code in (("", "token", "MISSING_API_KEY"), ("key", "", "MISSING_TOKEN")):
         with pytest.raises(ConfigurationException) as caught:
-            EventDispatcher._validate_credentials(api_key, token)
+            validate_credentials(api_key, token)
         assert caught.value.code == code
 
     with pytest.raises(ConfigurationException) as caught:
-        Bot._validate_limit("limit_async_requests", 0)
+        validate_limit("limit_async_requests", 0)
     assert caught.value.code == "INVALID_REQUEST_LIMIT"
 
     dispatcher = NS(subscribed={})

@@ -5,13 +5,15 @@ from pydantic import ValidationError
 from ggsel_py.schemas.v1.messages_object import MessagesObject
 from ggsel_py.tools.handlers import ApiResult
 
+from ggselflow.enums import EventType, Operation
 from ggselflow.exceptions import (
+    ErrorCode,
     ProjectException,
     ResponseValidationException,
 )
-from ggselflow.api.calls import call_ggsel_api, to_project_exception
+from ggselflow.api.calls import call_ggsel_api, parse_items, to_project_exception
 from ggselflow.typing import EmptySet, EmptyList, ChatItem
-from ggselflow.handlers.handler import Handler
+from ggselflow.handlers.handler import Handler, RECOVERABLE_ERRORS
 from ggselflow.handlers.cache import Cache, ChatCache
 from ggselflow.logger.loggers import GLogger, TimeLogger
 from ggselflow.models import MessageHandlerResult
@@ -24,7 +26,8 @@ MAX_TRACKED_CHATS = 10_000
 
 
 class ChatHandler(Handler):
-    HANDLER_TITLE = "chats"
+    HANDLER_TITLE = EventType.MESSAGE
+    API_OPERATION = Operation.LIST_CHATS
 
     def __init__(
             self,
@@ -82,7 +85,7 @@ class ChatHandler(Handler):
         if len(invoice_ids) != len(chats) or len(chats) != len(messages):
             raise ResponseValidationException(
                 "Количество чатов и ответов со списками сообщений не совпадает.",
-                code="CHAT_RESPONSE_COUNT_MISMATCH",
+                code=ErrorCode.CHAT_RESPONSE_COUNT_MISMATCH,
             )
 
         for invoice_id, chat, messages_obj in zip(invoice_ids, chats, messages):
@@ -130,31 +133,25 @@ class ChatHandler(Handler):
         """
         cache_: ChatCache = self._cache
         chats: list[ChatItem] = result.items
-        if not isinstance(chats, list):
-            raise ResponseValidationException(
-                "GGSel API вернул список чатов в неверном формате.",
-                code="INVALID_CHATS_RESPONSE",
-            )
+        # Весь снимок разбирается до создания запросов: повреждённый чат не оставит брошенных корутин
+        chats_data = parse_items(
+            chats,
+            ChatData,
+            list_code=ErrorCode.INVALID_CHATS_RESPONSE,
+            item_code=ErrorCode.INVALID_CHAT_ITEM,
+            subject="чатов",
+        )
 
         chats_info: list[ChatData] = []
         messages_tasks: list[Coroutine] = []
 
-        for chat in chats:
-            try:
-                chat_data = ChatData.model_validate(chat)
-            except ValidationError as error:
-                raise ResponseValidationException(
-                    "GGSel API вернул чат в неверном формате.",
-                    code="INVALID_CHAT_ITEM",
-                    cause=error,
-                ) from error
-
+        for chat_data in chats_data:
             invoice_id = chat_data.id_i
             last_active = chat_data.last_message
 
             last_events.add(invoice_id)
 
-            if not cache_.has_key(invoice_id) or not cache_.value_equals(invoice_id, last_active):
+            if cache_.is_changed(invoice_id, last_active):
                 logger.info(
                     f"Обнаружено новое сообщение [ID заказа: {invoice_id}], делаем запросы для получения данных")
 
@@ -164,7 +161,7 @@ class ChatHandler(Handler):
                 chats_info.append(chat_data)
                 messages_tasks.append(
                     call_ggsel_api(
-                        "list_messages",
+                        Operation.LIST_MESSAGES,
                         self.api.api_v1.chats.list_messages(id_i=invoice_id, newer=True),
                     )
                 )
@@ -281,7 +278,7 @@ class ChatHandler(Handler):
                     cache_.rollback_key(invoice_id, state_before)
 
                 cache_.sync_state(last_events_invoice_ids)
-        except (ProjectException, AttributeError, KeyError, TypeError, ValueError, ValidationError) as error:
+        except RECOVERABLE_ERRORS as error:
             self._recover_after_error(
                 to_project_exception(error, operation=self.HANDLER_TITLE),
                 logger,

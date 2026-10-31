@@ -2,7 +2,8 @@ from abc import abstractmethod, ABC
 
 from ggsel_py.tools.handlers import ApiResult
 
-from ggselflow.exceptions import ValidationException
+from ggselflow.enums import Operation
+from ggselflow.exceptions import ErrorCode, ValidationException
 from ggselflow.api.calls import call_ggsel_api
 
 
@@ -15,10 +16,10 @@ class InteractionChat(ABC):
         if not isinstance(message, str):
             raise ValidationException(
                 "Текст сообщения должен быть строкой.",
-                code="INVALID_MESSAGE",
+                code=ErrorCode.INVALID_MESSAGE,
             )
         return await call_ggsel_api(
-            "create_message_without_file",
+            Operation.CREATE_MESSAGE,
             self.api.api_v1.chats.create_message_without_file(
                 self.chat_id,
                 message,

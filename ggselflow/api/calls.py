@@ -1,12 +1,14 @@
 from asyncio import CancelledError
 from collections.abc import Awaitable
+from typing import Any, TypeVar
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from ggsel_py.schemas.v1.error_response_object import ErrorResponseObject
 
 from ggselflow.exceptions import (
     T,
+    ErrorCode,
     ExternalServiceException,
     AuthenticationException,
     AuthorizationException,
@@ -15,6 +17,8 @@ from ggselflow.exceptions import (
     ResponseValidationException,
     InvalidStateException,
 )
+
+M = TypeVar("M", bound=BaseModel)
 
 
 def api_error_from_status(
@@ -45,7 +49,7 @@ def api_error_from_status(
         )
     return ExternalServiceException(
         "GGSel API вернул ошибочный ответ.",
-        code="GGSEL_API_ERROR",
+        code=ErrorCode.GGSEL_API_ERROR,
         cause=cause,
         context=context,
     )
@@ -56,7 +60,7 @@ def ensure_successful_api_response(response: T, *, operation: str) -> T:
     if isinstance(response, ErrorResponseObject):
         raise ExternalServiceException(
             "GGSel API вернул ошибку при выполнении операции.",
-            code="GGSEL_API_ERROR",
+            code=ErrorCode.GGSEL_API_ERROR,
             context={"operation": operation},
         )
 
@@ -117,6 +121,41 @@ def require_api(api: T | None) -> T:
     if api is None:
         raise InvalidStateException(
             "GGSel API не инициализирован.",
-            code="API_NOT_CONFIGURED",
+            code=ErrorCode.API_NOT_CONFIGURED,
         )
     return api
+
+
+def parse_items(
+        items: Any,
+        model: type[M],
+        *,
+        list_code: ErrorCode,
+        item_code: ErrorCode,
+        subject: str,
+) -> list[M]:
+    """
+    Проверяет список из ответа GGSel целиком и разбирает каждый элемент в `model`.
+
+    Ответ разбирается до каких-либо побочных эффектов (кэш, запросы), поэтому
+    повреждённый элемент не оставляет частично обработанную итерацию.
+
+    :param subject: Что содержится в списке, для сообщения об ошибке («чатов», «продаж»).
+    """
+    if not isinstance(items, list):
+        raise ResponseValidationException(
+            f"GGSel API вернул список {subject} в неверном формате.",
+            code=list_code,
+        )
+
+    parsed: list[M] = []
+    for item in items:
+        try:
+            parsed.append(model.model_validate(item))
+        except ValidationError as error:
+            raise ResponseValidationException(
+                f"GGSel API вернул элемент списка {subject} в неверном формате.",
+                code=item_code,
+                cause=error,
+            ) from error
+    return parsed

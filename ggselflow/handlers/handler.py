@@ -6,10 +6,13 @@ from typing import Callable, Any, Iterable, Mapping
 
 from ggsel_py import GgselApiMaster
 from ggsel_py.tools.handlers import ApiResult
+from pydantic import ValidationError
 
+from ggselflow.enums import EventType, Operation
 from ggselflow.handlers.cache import Cache
 from ggselflow.api.calls import call_ggsel_api, to_project_exception
 from ggselflow.exceptions import (
+    ErrorCode,
     InvalidStateException,
     ProjectException,
     ValidationException,
@@ -18,9 +21,14 @@ from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
 
+# Ошибки разбора ответа и API, после которых итерация откатывает кэш и опрос продолжается
+RECOVERABLE_ERRORS = (ProjectException, AttributeError, KeyError, TypeError, ValueError, ValidationError)
+
 
 class Handler(ABC):
-    HANDLER_TITLE: str
+    HANDLER_TITLE: EventType
+    # Запрос GGSel API, которым обработчик получает события
+    API_OPERATION: Operation
 
     def __init__(
             self,
@@ -60,12 +68,12 @@ class Handler(ABC):
         if not callable(func):
             raise ValidationException(
                 "Обработчик события должен быть вызываемым объектом.",
-                code="INVALID_CALLBACK",
+                code=ErrorCode.INVALID_CALLBACK,
             )
         if not isinstance(parameters, Mapping):
             raise ValidationException(
                 "Параметры обработчика должны быть словарём.",
-                code="INVALID_CALLBACK_PARAMETERS",
+                code=ErrorCode.INVALID_CALLBACK_PARAMETERS,
             )
         self._register((func, parameters))
 
@@ -83,7 +91,7 @@ class Handler(ABC):
                 except Exception as error:
                     project_error = to_project_exception(
                         error,
-                        operation="callback_filter",
+                        operation=Operation.CALLBACK_FILTER,
                     )
                     logger.exception(
                         f"Не удалось применить фильтр callback [{project_error.code}].",
@@ -132,13 +140,13 @@ class Handler(ABC):
     async def _update(self):
         try:
             request = self._func_api(**self._args_api_func)
-            return await call_ggsel_api(self.HANDLER_TITLE, request)
+            return await call_ggsel_api(self.API_OPERATION, request)
         except CancelledError:
             raise
         except Exception as error:
             raise to_project_exception(
                 error,
-                operation=self.HANDLER_TITLE,
+                operation=self.API_OPERATION,
             ) from error
 
     async def _dispatch_safely(self, result: ApiResult):
@@ -160,13 +168,13 @@ class Handler(ABC):
             if not isawaitable(result):
                 raise InvalidStateException(
                     "Callback обработчика должен возвращать awaitable.",
-                    code="CALLBACK_NOT_ASYNC",
+                    code=ErrorCode.CALLBACK_NOT_ASYNC,
                 )
             await result
         except CancelledError:
             raise
         except Exception as error:
-            project_error = to_project_exception(error, operation="callback")
+            project_error = to_project_exception(error, operation=Operation.CALLBACK)
             logger.exception(
                 f"Callback обработчика завершился с ошибкой [{project_error.code}].",
                 project_error,

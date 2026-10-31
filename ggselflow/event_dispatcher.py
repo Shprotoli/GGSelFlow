@@ -5,7 +5,7 @@ from ggsel_py import GgselApiMaster, AsyncGClient
 import ggselflow.globals as gg_globals
 from ggselflow.handlers import Handler, ChatHandler, OrderHandler
 from ggselflow.handlers.cache import ChatCache, OrderCache
-from ggselflow.exceptions import ConfigurationException
+from ggselflow.settings import LAST_SALES_TOP, validate_credentials
 from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
@@ -20,7 +20,7 @@ class EventDispatcher:
             token: str,
             receive_unread_on_start: bool = False,
     ):
-        self._validate_credentials(api_key, token)
+        validate_credentials(api_key, token)
         self._init_api(api_key, token)
         self._init_handlers(receive_unread_on_start)
 
@@ -76,7 +76,7 @@ class EventDispatcher:
         self._order_handler = OrderHandler(
             self._api_v1.orders.last_sales,
             {
-                "top": 25
+                "top": LAST_SALES_TOP
             },
             self.api,
             OrderCache()
@@ -93,16 +93,3 @@ class EventDispatcher:
         gg_globals.ggsel_api = self.api
         self._api_v1 = self.api.api_v1
         self._api_v2 = self.api.api_v2
-
-    @staticmethod
-    def _validate_credentials(api_key: str, token: str) -> None:
-        if not isinstance(api_key, str) or not api_key.strip():
-            raise ConfigurationException(
-                "Не задан API-ключ GGSel.",
-                code="MISSING_API_KEY",
-            )
-        if not isinstance(token, str) or not token.strip():
-            raise ConfigurationException(
-                "Не задан токен GGSel.",
-                code="MISSING_TOKEN",
-            )
