@@ -2,10 +2,10 @@ from typing import Any
 from datetime import datetime
 
 from pydantic import Field
-from ggselflow.other.models.api.other import UniqueCodeStateData
+from ggselflow.models.api.other import UniqueCodeStateData
 
-from ggselflow.other.models.api.other import BuyerInfoData
-from ggselflow.other.models.base import BaseSchema
+from ggselflow.models.api.other import BuyerInfoData
+from ggselflow.models.base import BaseSchema
 
 
 class ProductData(BaseSchema):

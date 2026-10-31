@@ -3,9 +3,9 @@ from math import isfinite
 from typing import Callable
 
 from ggselflow.exceptions import ConfigurationException
-from ggselflow.other.tool.project.validation import to_project_exception
+from ggselflow.api.calls import to_project_exception
 from ggselflow.handlers.handler import Handler
-from ggselflow.other.logger.loggers import GLogger
+from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
 

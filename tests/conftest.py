@@ -4,7 +4,7 @@ import requests
 import pytest
 
 import ggselflow.globals as gg_globals
-import ggselflow.other.logger.config as logger_config
+import ggselflow.logger.config as logger_config
 from tests.helpers import api_mock
 
 

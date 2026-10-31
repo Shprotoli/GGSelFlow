@@ -8,9 +8,9 @@ from ggsel_py.api.client import LIMIT_REQUESTS_PER_SECOND, LIMIT_ASYNC_REQUESTS
 from ggselflow.event_dispatcher import EventDispatcher
 from ggselflow.event_loop import EventLoop
 from ggselflow.exceptions import ConfigurationException
-import ggselflow.other.logger.config as logger_config
-from ggselflow.other.logger.loggers import GLogger
-from ggselflow.other.logger.config import LOGGING_CONFIG
+import ggselflow.logger.config as logger_config
+from ggselflow.logger.loggers import GLogger
+from ggselflow.logger.config import LOGGING_CONFIG
 
 logger = GLogger(__name__)
 

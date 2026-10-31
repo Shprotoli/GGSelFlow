@@ -13,8 +13,8 @@ import pytest
 
 import ggselflow.event_dispatcher as dispatcher_module
 from ggselflow.event_dispatcher import EventDispatcher
-from ggselflow.other.models import MessageHandlerResult, OrderHandlerResult
-from ggselflow.other.tool import Date
+from ggselflow.models import MessageHandlerResult, OrderHandlerResult
+from ggselflow.filters import Date
 from tests.helpers import async_test, chat, invoice, message
 
 

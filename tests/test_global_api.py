@@ -9,7 +9,7 @@ def test_unbound_model_reports_unconfigured_api_in_fresh_process():
     script = textwrap.dedent("""
         import ggselflow.globals as gg_globals
         from ggselflow.exceptions import InvalidStateException
-        from ggselflow.other.models.base import BaseSchema
+        from ggselflow.models.base import BaseSchema
 
         model = BaseSchema()
         try:

@@ -3,7 +3,7 @@ from datetime import datetime
 
 from pydantic import Field
 
-from ggselflow.other.models.base import BaseSchema
+from ggselflow.models.base import BaseSchema
 
 
 class UniqueCodeData(BaseSchema):

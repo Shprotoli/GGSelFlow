@@ -9,7 +9,7 @@ import pytest
 
 from ggselflow.handlers.cache import ChatCache
 from ggselflow.handlers.chat_handler import ChatHandler
-from ggselflow.other.models.api import ChatData
+from ggselflow.models.api import ChatData
 from tests.helpers import async_test, chat, message
 
 

@@ -8,13 +8,13 @@ from ggsel_py import GgselApiMaster
 from ggsel_py.tools.handlers import ApiResult
 
 from ggselflow.handlers.cache import Cache
-from ggselflow.other.tool.project.validation import call_ggsel_api, to_project_exception
+from ggselflow.api.calls import call_ggsel_api, to_project_exception
 from ggselflow.exceptions import (
     InvalidStateException,
     ProjectException,
     ValidationException,
 )
-from ggselflow.other.logger.loggers import GLogger
+from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
 

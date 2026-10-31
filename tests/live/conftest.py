@@ -15,7 +15,7 @@ from ggsel_py.api.ggsel_api import GgselApiV1
 from ggsel_py.schemas.v1.token_object import TokenObject
 
 import ggselflow.globals as gg_globals
-import ggselflow.other.logger.config as logger_config
+import ggselflow.logger.config as logger_config
 
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env.test"
 

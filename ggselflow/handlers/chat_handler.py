@@ -9,13 +9,13 @@ from ggselflow.exceptions import (
     ProjectException,
     ResponseValidationException,
 )
-from ggselflow.other.tool.project.validation import call_ggsel_api, to_project_exception
-from ggselflow.other.typing import EmptySet, EmptyList, ChatItem
+from ggselflow.api.calls import call_ggsel_api, to_project_exception
+from ggselflow.typing import EmptySet, EmptyList, ChatItem
 from ggselflow.handlers.handler import Handler
 from ggselflow.handlers.cache import Cache, ChatCache
-from ggselflow.other.logger.loggers import GLogger, TimeLogger
-from ggselflow.other.models import MessageHandlerResult
-from ggselflow.other.models.api import ChatData, MessageData
+from ggselflow.logger.loggers import GLogger, TimeLogger
+from ggselflow.models import MessageHandlerResult
+from ggselflow.models.api import ChatData, MessageData
 
 logger = GLogger(__name__)
 

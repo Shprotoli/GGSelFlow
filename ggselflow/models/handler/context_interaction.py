@@ -3,7 +3,7 @@ from abc import abstractmethod, ABC
 from ggsel_py.tools.handlers import ApiResult
 
 from ggselflow.exceptions import ValidationException
-from ggselflow.other.tool.project.validation import call_ggsel_api
+from ggselflow.api.calls import call_ggsel_api
 
 
 class InteractionChat(ABC):

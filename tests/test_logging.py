@@ -2,9 +2,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from ggselflow.other.logger import config
-from ggselflow.other.logger.loggers import GLogger, TimeLogger
-import ggselflow.other.logger.loggers as module
+from ggselflow.logger import config
+from ggselflow.logger.loggers import GLogger, TimeLogger
+import ggselflow.logger.loggers as module
 from tests.helpers import async_test
 
 

@@ -1,6 +1,6 @@
 from typing import Any, Hashable, Collection
 
-from ggselflow.other.logger.loggers import GLogger
+from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
 

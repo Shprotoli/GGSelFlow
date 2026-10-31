@@ -13,7 +13,7 @@ import asyncio
 import os
 
 from ggselflow import Bot
-from ggselflow.other.models import MessageHandlerResult
+from ggselflow.models import MessageHandlerResult
 
 bot = Bot(api_key=os.environ["GGSEL_API_KEY"], token=os.environ["GGSEL_TOKEN"])
 

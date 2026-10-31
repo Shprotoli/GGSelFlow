@@ -38,7 +38,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from ggselflow.other.tool.models.compare.contains import contains
+from ggselflow.filters.contains import contains
 
 
 def _recover_after_attribute_error(

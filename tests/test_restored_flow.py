@@ -13,10 +13,10 @@ from ggselflow.event_loop import EventLoop
 from ggselflow.handlers.cache import ChatCache, OrderCache
 from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
-from ggselflow.other.models import MessageHandlerResult, OrderHandlerResult
-from ggselflow.other.models.base import BaseSchema
-from ggselflow.other.models.api import OrderData
-from ggselflow.other.tool import Date
+from ggselflow.models import MessageHandlerResult, OrderHandlerResult
+from ggselflow.models.base import BaseSchema
+from ggselflow.models.api import OrderData
+from ggselflow.filters import Date
 from tests.helpers import async_test, api_mock, chat, invoice, message, spin_until
 
 

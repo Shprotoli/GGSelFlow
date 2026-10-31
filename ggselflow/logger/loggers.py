@@ -5,7 +5,7 @@ from enum import StrEnum
 from functools import wraps
 from inspect import iscoroutinefunction
 
-from ggselflow.other.logger import config
+from ggselflow.logger import config
 
 
 class LoggerType(StrEnum):

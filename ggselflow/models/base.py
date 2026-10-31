@@ -4,8 +4,8 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 from ggsel_py import GgselApiMaster
 
 import ggselflow.globals as gg_globals
-from ggselflow.other.tool.project.validation import require_api
-from ggselflow.other.tool.models.compare.contains import contains
+from ggselflow.api.calls import require_api
+from ggselflow.filters.contains import contains
 
 
 class BaseSchema(BaseModel):

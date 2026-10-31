@@ -6,7 +6,7 @@ import ggselflow.globals as gg_globals
 from ggselflow.handlers import Handler, ChatHandler, OrderHandler
 from ggselflow.handlers.cache import ChatCache, OrderCache
 from ggselflow.exceptions import ConfigurationException
-from ggselflow.other.logger.loggers import GLogger
+from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
 

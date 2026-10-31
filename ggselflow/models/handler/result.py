@@ -4,12 +4,12 @@ from typing import TypedDict
 from asyncio import Lock
 from pydantic import PrivateAttr
 
-from ggselflow.other.context import Context, OrderContext, UniqueCodeContext
+from ggselflow.api.contexts import Context, OrderContext, UniqueCodeContext
 from ggselflow.exceptions import InvalidStateException
-from ggselflow.other.tool.project.validation import to_project_exception
-from ggselflow.other.models.base import BaseSchema
-from ggselflow.other.models.api import OrderData, InvoiceData, MessageData, ChatData, UniqueCodeData
-from ggselflow.other.models.handler.context_interaction import InteractionChat
+from ggselflow.api.calls import to_project_exception
+from ggselflow.models.base import BaseSchema
+from ggselflow.models.api import OrderData, InvoiceData, MessageData, ChatData, UniqueCodeData
+from ggselflow.models.handler.context_interaction import InteractionChat
 
 
 class HandlerResult(BaseSchema):

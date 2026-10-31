@@ -1,5 +1,5 @@
 """Содержит объекты данных, возвращаемые GGSelApi с использованием модуля ggsel_py, адаптированные под BaseSchema."""
-from ggselflow.other.models.base import BaseSchema
+from ggselflow.models.base import BaseSchema
 
 
 class UniqueCodeStateData(BaseSchema):

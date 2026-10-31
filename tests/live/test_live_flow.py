@@ -15,9 +15,9 @@ from ggsel_py.schemas.v1.last_sales_object import LastSalesObject
 from ggsel_py.schemas.v1.messages_object import MessagesObject
 
 from ggselflow import Bot
-from ggselflow.other.models import OrderHandlerResult
-from ggselflow.other.models.api import ChatData, InvoiceData, MessageData, OrderData, UniqueCodeData
-from ggselflow.other.tool.project.validation import call_ggsel_api
+from ggselflow.models import OrderHandlerResult
+from ggselflow.models.api import ChatData, InvoiceData, MessageData, OrderData, UniqueCodeData
+from ggselflow.api.calls import call_ggsel_api
 
 pytestmark = pytest.mark.live
 

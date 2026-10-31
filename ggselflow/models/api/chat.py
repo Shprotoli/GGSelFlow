@@ -1,4 +1,4 @@
-from ggselflow.other.models.base import BaseSchema
+from ggselflow.models.base import BaseSchema
 
 class ChatData(BaseSchema):
     id_i: int

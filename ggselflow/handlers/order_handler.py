@@ -2,13 +2,13 @@ from ggsel_py.tools.handlers import ApiResult
 from pydantic import ValidationError
 
 from ggselflow.exceptions import ProjectException, ResponseValidationException
-from ggselflow.other.tool.project.validation import to_project_exception
-from ggselflow.other.typing import EmptyList, InvoiceItem
-from ggselflow.other.logger.loggers import GLogger, TimeLogger
+from ggselflow.api.calls import to_project_exception
+from ggselflow.typing import EmptyList, InvoiceItem
+from ggselflow.logger.loggers import GLogger, TimeLogger
 from ggselflow.handlers.cache import OrderCache
 from ggselflow.handlers.handler import Handler
-from ggselflow.other.models import OrderHandlerResult
-from ggselflow.other.models.api import InvoiceData
+from ggselflow.models import OrderHandlerResult
+from ggselflow.models.api import InvoiceData
 
 logger = GLogger(__name__)
 

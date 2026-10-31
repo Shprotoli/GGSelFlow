@@ -4,7 +4,7 @@ from ggsel_py.schemas.v1.info_order_object import InfoOrderObject
 from ggsel_py.schemas.v1.unique_code_object import UniqueCodeObject
 from ggsel_py.tools.handlers import ApiResult
 
-from ggselflow.other.tool.project.validation import call_ggsel_api, require_api
+from ggselflow.api.calls import call_ggsel_api, require_api
 
 
 class Context(ABC):
