@@ -1,8 +1,11 @@
+import re
 from unittest.mock import Mock
 
+import httpx
 import pytest
 
 from ggselflow.logger import config
+from ggselflow.api.calls import to_project_exception
 from ggselflow.logger.loggers import GLogger, TimeLogger
 import ggselflow.logger.loggers as module
 from tests.helpers import async_test
@@ -35,7 +38,7 @@ def test_exception_without_active_except(full, raised, monkeypatch):
     Порядок действий:
         Создаёт ValueError, настраивает FULL_EXCEPTION_LOG и передаёт исключение логгеру.
     Ожидаемый результат:
-        Сохраняется stacklevel, а exc_info соответствует выбранной конфигурации.
+        Сохраняется stacklevel; трассировка добавляется в текст только при FULL_EXCEPTION_LOG.
     Что предотвращает:
         Падение логирования, когда у исключения отсутствует traceback.
     """
@@ -49,9 +52,46 @@ def test_exception_without_active_except(full, raised, monkeypatch):
             pass
     monkeypatch.setattr(config, "FULL_EXCEPTION_LOG", full)
     logger.exception("failed", error, stacklevel=8)
-    kwargs = logger._logger.error.call_args.kwargs
-    assert kwargs["stacklevel"] == 8
-    assert kwargs["exc_info"] == ((ValueError, error, error.__traceback__) if full else None)
+    (text,), kwargs = logger._logger.error.call_args
+    assert kwargs == {"stacklevel": 8}
+    assert text.startswith("[GLogger | module]: failed | ValueError")
+    assert ("ValueError: detail" in text) is full
+
+
+def test_full_exception_log_redacts_token_from_request_url(monkeypatch):
+    """
+    Что тестирует:
+        Скрытие токена GGSel в полной трассировке исключения.
+    Порядок действий:
+        Преобразует httpx.HTTPStatusError с токеном и подписью в URL в ProjectException
+        (как call_ggsel_api, с цепочкой причин) и логирует его при FULL_EXCEPTION_LOG=True.
+    Ожидаемый результат:
+        В сообщении есть тип ошибки и URL, но нет значений token, sign и заголовка Authorization.
+    Что предотвращает:
+        Утечку токена V1 в логи: ggsel_py передаёт его параметром URL, а httpx включает URL в текст ошибки.
+    """
+    request = httpx.Request("GET", "https://seller.ggsel.com/api_sellers/api/debates/v2?token=SECRET123&id_i=1")
+    response = httpx.Response(401, request=request)
+    cause = httpx.HTTPStatusError(
+        "Client error '401' for url 'https://x/?token=SECRET123&sign=SIGN456' {'Authorization': 'KEY789'}",
+        request=request,
+        response=response,
+    )
+    try:
+        raise to_project_exception(cause, operation="list_messages") from cause
+    except Exception as error:
+        project_error = error
+
+    logger = GLogger("module")
+    logger._logger = Mock()
+    monkeypatch.setattr(config, "FULL_EXCEPTION_LOG", True)
+    logger.exception("failed", project_error)
+    (text,), _ = logger._logger.error.call_args
+
+    assert "HTTPStatusError" in text and "token=***" in text
+    assert not {"SECRET123", "SIGN456", "KEY789"} & set(re.findall(r"[A-Z0-9]+", text))
+    assert config.FULL_EXCEPTION_LOG is True
+
 
 
 @pytest.mark.parametrize("enabled", [True, False])

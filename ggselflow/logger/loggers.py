@@ -1,4 +1,6 @@
+import re
 from time import perf_counter
+from traceback import format_exception
 from contextlib import ContextDecorator
 from logging import getLogger
 from enum import StrEnum
@@ -6,6 +8,18 @@ from functools import wraps
 from inspect import iscoroutinefunction
 
 from ggselflow.logger import config
+
+# Значения секретов в тексте исключений: ggsel_py передаёт токен V1 параметром URL (`?token=...`),
+# а httpx включает полный URL запроса в текст HTTPStatusError
+SECRET_PATTERN = re.compile(
+    r"(?i)((?:token|api_?key|secret|sign|password)=)[^&\s'\"]+"
+    r"|(authorization['\"]?\s*[:=]\s*['\"]?)[^\s'\",}]+"
+)
+
+
+def redact(text: str) -> str:
+    """Заменяет значения токенов, ключей и подписей в тексте на `***`."""
+    return SECRET_PATTERN.sub(lambda match: (match.group(1) or match.group(2)) + "***", text)
 
 
 class LoggerType(StrEnum):
@@ -38,11 +52,18 @@ class GLogger:
         self._log_message(LoggerType.CRITICAL, message, **kwargs)
 
     def exception(self, message: str, e: Exception, *, stacklevel: int | None = None, **kwargs) -> None:
-        """Работает и вне except, включая исключения без traceback."""
+        """
+        Работает и вне except, включая исключения без traceback.
+
+        Полная трассировка (``FULL_EXCEPTION_LOG``) пишется в текст сообщения после :py:func:`redact`:
+        цепочка причин содержит URL запросов GGSel с токеном, и стандартный ``exc_info`` вывел бы его в лог.
+        """
+        details = ""
+        if config.FULL_EXCEPTION_LOG:
+            details = "\n" + redact("".join(format_exception(e))).rstrip()
         self.error(
-            f"{message} | {type(e).__name__}",
+            f"{message} | {type(e).__name__}{details}",
             stacklevel=stacklevel,
-            exc_info=(type(e), e, e.__traceback__) if config.FULL_EXCEPTION_LOG else None,
             **kwargs,
         )
 

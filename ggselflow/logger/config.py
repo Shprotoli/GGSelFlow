@@ -56,4 +56,5 @@ LOGGING_CONFIG = {
 }
 
 ENABLE_TIME_LOGGER = False
-FULL_EXCEPTION_LOG = True
+# Полная трассировка исключений в логах; по умолчанию выключена: в ней бывают персональные данные
+FULL_EXCEPTION_LOG = False
