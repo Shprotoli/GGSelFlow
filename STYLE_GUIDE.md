@@ -93,20 +93,20 @@ def _recover_after_attribute_error(
 Сообщение коммита имеет формат:
 
 ```text
-<type> {AI|FAI} [scope]: Краткое описание
+<type> [scope]: Краткое описание
 ```
 
 - `type` отражает характер изменения: обычно `add`, `upd`, `fix` или `docs`; допустимы осмысленные сочетания типов.
-- Метка ставится сразу после типа только при участии ИИ: `{AI}` — ИИ участвовал в работе, `{FAI}` — коммит полностью выполнен ИИ.
+- В сообщении коммита не упоминается ИИ: без меток `{AI}`/`{FAI}` и без строк `Co-Authored-By` с ИИ-соавтором.
 - `scope` обозначает затронутую область, например `handlers`, `models`, `logger`, `testing` или `readme`.
 - Описание краткое, в повелительном наклонении и на английском языке.
 - Один коммит охватывает одну ответственность. Разделяйте, например, изменения обработчиков, моделей, тестов, логирования и документации.
 
 ```text
-upd {AI} [handlers]: Restore chat event processing
-add {FAI} [testing]: Add regression test suite
-fix {AI} [logger]: Stabilize exception logging
-docs {FAI} [readme]: Document event behavior
+upd [handlers]: Restore chat event processing
+add [testing]: Add regression test suite
+fix [logger]: Stabilize exception logging
+docs [readme]: Document event behavior
 ```
 
 Перед коммитом проверьте `git status`, не добавляйте чужие изменения и убедитесь, что связанные тесты проходят.
