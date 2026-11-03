@@ -21,8 +21,10 @@ from ggselflow.enums import Operation
 
 M = TypeVar("M")
 
-# Сколько записей хранит общий кэш контекстов одного Bot
+# Сколько записей одного контекста хранит общий кэш Bot по умолчанию
 CONTEXT_CACHE_SIZE = 1024
+# `Context.ttl`: запись не устаревает по времени и вытесняется только при переполнении
+NEVER_EXPIRES = None
 
 
 class ContextName(StrEnum):
@@ -53,16 +55,24 @@ class Context(Generic[M]):
 
     :ivar request: Строит запрос ggsel_py по API и ключу контекста.
     :ivar extract: Достаёт из ответа данные для :py:attr:`model`.
-    :ivar ttl: Сколько секунд результат переиспользуется другими событиями того же Bot.
+    :ivar ttl: Сколько секунд результат переиспользуется другими событиями того же Bot;
+        :data:`NEVER_EXPIRES` — пока запись не вытеснят при переполнении.
         Внутри одного результата события контекст загружается один раз, пока его не сбросят
         через :py:meth:`HandlerResult.invalidate`.
+    :ivar fresh_per_event: Данные меняются с каждым событием (история чата): событию отдаётся
+        только ответ, загрузка которого началась после его обнаружения. Так события одного опроса
+        делят один запрос, а событие следующего опроса получает новый.
+    :ivar max_entries: Сколько записей этого контекста хранит общий кэш. У каждого контекста свой
+        лимит: поток заказов не вытесняет товары, которые нужны почти каждому событию.
     """
     name: ContextName
     operation: Operation
     model: type[M]
     request: Callable[[GgselApiMaster, Hashable], Awaitable[Any]]
     extract: Callable[[Any], Any]
-    ttl: float
+    ttl: float | None
+    fresh_per_event: bool = False
+    max_entries: int = CONTEXT_CACHE_SIZE
 
     async def fetch(self, api: GgselApiMaster | None, key: Hashable) -> M:
         """Выполняет запрос и разбирает ответ; сетевые ошибки и ошибки формата — :py:class:`ProjectException`."""
@@ -73,29 +83,94 @@ class Context(Generic[M]):
             raise to_project_exception(error, operation=self.operation) from error
 
 
+@dataclass
+class _Entry:
+    started_at: float
+    expires_at: float | None
+    value: Any
+
+
+class _Segment:
+    """
+    Записи одного контекста: порядок последнего обращения (LRU) и порядок истечения срока.
+
+    Срок у всех записей сегмента одинаковый (`Context.ttl`), поэтому порядок записи совпадает
+    с порядком истечения, и устаревшие записи снимаются с начала очереди за O(1) на запись.
+    """
+
+    def __init__(self):
+        # Ключ -> запись; в конце — последние использованные
+        self.lru: OrderedDict[Hashable, _Entry] = OrderedDict()
+        # Ключ -> срок годности; в начале — самые ранние сроки (только для записей со сроком)
+        self.expiry: OrderedDict[Hashable, float] = OrderedDict()
+
+    def get(self, key: Hashable, now: float) -> _Entry | None:
+        entry = self.lru.get(key)
+        if entry is None:
+            return None
+        if entry.expires_at is not None and now >= entry.expires_at:
+            self.remove(key)
+            return None
+        self.lru.move_to_end(key)
+        return entry
+
+    def put(self, key: Hashable, entry: _Entry, max_entries: int, now: float) -> None:
+        self.remove(key)
+        self.lru[key] = entry
+        if entry.expires_at is not None:
+            self.expiry[key] = entry.expires_at
+        self.purge_expired(now)
+        while len(self.lru) > max_entries:
+            self.remove(next(iter(self.lru)))
+
+    def purge_expired(self, now: float) -> None:
+        while self.expiry:
+            key, expires_at = next(iter(self.expiry.items()))
+            if now < expires_at:
+                break
+            self.remove(key)
+
+    def remove(self, key: Hashable) -> None:
+        self.lru.pop(key, None)
+        self.expiry.pop(key, None)
+
+
 class ContextCache:
     """
     Общий кэш ленивых контекстов одного Bot.
 
     - Одновременные обращения к одному ключу выполняют один запрос: остальные ждут его результат.
-    - Успешный результат переиспользуется не дольше :py:attr:`Context.ttl` секунд, ошибки не кэшируются.
-    - Данные не старше события: обращение с `not_before` (момент обнаружения события по часам кэша)
-      получает запись или присоединяется к запросу, только если загрузка началась не раньше этого момента.
-      Иначе выполняется новый запрос, который заменяет прежние запись и ожидающий запрос.
-    - Хранится не более `max_size` записей, вытесняются самые старые.
+    - Ошибки не кэшируются.
+    - У каждого контекста свой сегмент со своим лимитом (:py:attr:`Context.max_entries`).
+      Записи вытесняются двумя независимыми способами: по сроку (:py:attr:`Context.ttl`) — при
+      обращении к ключу и при каждой записи в сегмент; по переполнению — самая давно
+      использованная запись сегмента (LRU).
+    - Для контекстов с :py:attr:`Context.fresh_per_event` действует правило «не старше события»:
+      обращение с `not_before` (момент обнаружения события по часам кэша) получает запись или
+      присоединяется к запросу, только если загрузка началась не раньше этого момента.
+      Для остальных контекстов `not_before` не учитывается: данные переиспользуются в пределах срока.
     """
 
-    def __init__(self, max_size: int = CONTEXT_CACHE_SIZE, clock: Callable[[], float] = monotonic):
+    def __init__(self, max_size: int | None = None, clock: Callable[[], float] = monotonic):
+        """
+        :param max_size: Общий лимит записей на каждый контекст вместо :py:attr:`Context.max_entries`.
+        """
         self._max_size = max_size
         self._clock = clock
-        # Ключ -> (начало загрузки, срок годности, значение)
-        self._entries: OrderedDict[tuple[ContextName, Hashable], tuple[float, float, Any]] = OrderedDict()
+        self._segments: dict[ContextName, _Segment] = {}
         # Ключ -> (начало загрузки, задача запроса)
         self._pending: dict[tuple[ContextName, Hashable], tuple[float, Task]] = {}
 
     def now(self) -> float:
         """Текущее время по часам кэша: с ним сравнивается `not_before` в :py:meth:`get`."""
         return self._clock()
+
+    def __len__(self) -> int:
+        return sum(len(segment.lru) for segment in self._segments.values())
+
+    def keys(self) -> set[tuple[ContextName, Hashable]]:
+        """Ключи записей всех контекстов: пары ``(имя контекста, ключ)``."""
+        return {(name, key) for name, segment in self._segments.items() for key in segment.lru}
 
     async def get(
             self,
@@ -107,19 +182,17 @@ class ContextCache:
         """
         Возвращает контекст по ключу из кэша, из уже идущего запроса или новым запросом.
 
-        :param not_before: Момент обнаружения события (:py:meth:`now`): данные, загрузка которых
-            началась раньше, этому событию не отдаются. ``None`` — подходит любая свежая по TTL запись.
+        :param not_before: Момент обнаружения события (:py:meth:`now`). Учитывается только для
+            :py:attr:`Context.fresh_per_event`: данные, загрузка которых началась раньше, событию не отдаются.
         """
         cache_key = (context.name, key)
         now = self._clock()
+        if not context.fresh_per_event:
+            not_before = None
 
-        entry = self._entries.get(cache_key)
-        if entry is not None:
-            started_at, expires_at, value = entry
-            if now >= expires_at:
-                del self._entries[cache_key]
-            elif not_before is None or started_at >= not_before:
-                return value
+        entry = self._segment(context.name).get(key, now)
+        if entry is not None and (not_before is None or entry.started_at >= not_before):
+            return entry.value
 
         pending = self._pending.get(cache_key)
         if pending is None or (not_before is not None and pending[0] < not_before):
@@ -137,10 +210,17 @@ class ContextCache:
         Идущие запросы по этим ключам отвязываются: следующее обращение выполнит новый запрос,
         а результат отвязанного получат только те, кто уже его ждал; в кэш он не записывается.
         """
-        for storage in (self._entries, self._pending):
-            for cache_key in list(storage):
-                if (name is None or cache_key[0] == name) and (key is None or cache_key[1] == key):
-                    del storage[cache_key]
+        for segment_name, segment in self._segments.items():
+            if name is None or segment_name == name:
+                for entry_key in list(segment.lru):
+                    if key is None or entry_key == key:
+                        segment.remove(entry_key)
+        for cache_key in list(self._pending):
+            if (name is None or cache_key[0] == name) and (key is None or cache_key[1] == key):
+                del self._pending[cache_key]
+
+    def _segment(self, name: ContextName) -> _Segment:
+        return self._segments.setdefault(name, _Segment())
 
     def _is_current(self, cache_key: tuple[ContextName, Hashable], task: Task | None) -> bool:
         pending = self._pending.get(cache_key)
@@ -151,11 +231,14 @@ class ContextCache:
         value = await context.fetch(api, key)
         # Запрос, заменённый более свежим или отвязанный invalidate, не записывает в кэш устаревшие данные
         if self._is_current(cache_key, current_task()):
-            started_at = self._pending[cache_key][0]
-            self._entries[cache_key] = (started_at, self._clock() + context.ttl, value)
-            self._entries.move_to_end(cache_key)
-            while len(self._entries) > self._max_size:
-                self._entries.popitem(last=False)
+            now = self._clock()
+            expires_at = None if context.ttl is NEVER_EXPIRES else now + context.ttl
+            self._segment(context.name).put(
+                key,
+                _Entry(self._pending[cache_key][0], expires_at, value),
+                context.max_entries if self._max_size is None else self._max_size,
+                now,
+            )
         return value
 
     def _finish(self, cache_key: tuple[ContextName, Hashable], task: Task) -> None:

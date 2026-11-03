@@ -3,6 +3,7 @@
 """
 import asyncio
 import gc
+from dataclasses import replace
 import warnings
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
@@ -17,7 +18,7 @@ from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
 from ggselflow.models import MessageHandlerResult, OrderHandlerResult
 from ggselflow.models.api import ChatData, ChatHistoryData, MessageData, OrderData
-from ggselflow.models.handler.contexts import ORDER_CONTEXT, PRODUCT_CONTEXT
+from ggselflow.models.handler.contexts import CHAT_HISTORY_CONTEXT, ORDER_CONTEXT, PRODUCT_CONTEXT, UNIQUE_CODE_CONTEXT
 from tests.helpers import api_mock, async_test, chat, invoice, message, spin_until
 
 PRODUCT = {"id": 7, "name": "Product", "price": 100, "num_in_stock": 3, "statistics": {"sales": 5}}
@@ -107,9 +108,10 @@ async def test_shared_cache_limits_size_and_invalidates_by_name_and_key():
     Что тестирует:
         Ограничение размера и выборочный сброс ContextCache.
     Порядок действий:
-        Загружает три заказа в кэш на две записи, затем сбрасывает записи по имени и ключу.
+        Загружает три заказа в кэш на две записи каждого контекста, затем товар, затем сбрасывает
+        записи по имени и ключу и по одному имени.
     Ожидаемый результат:
-        Вытесняется самый старый заказ; invalidate удаляет только указанные записи.
+        Вытесняется самый старый заказ, товар заказы не вытесняет; invalidate удаляет только указанные записи.
     Что предотвращает:
         Неограниченный рост памяти и сброс чужих записей.
     """
@@ -120,13 +122,22 @@ async def test_shared_cache_limits_size_and_invalidates_by_name_and_key():
 
     for invoice_id in (1, 2, 3):
         await cache.get(ORDER_CONTEXT, api, invoice_id)
-    assert set(cache._entries) == {(ContextName.ORDER, 2), (ContextName.ORDER, 3)}
+    assert cache.keys() == {(ContextName.ORDER, 2), (ContextName.ORDER, 3)}
 
     await cache.get(PRODUCT_CONTEXT, api, 7)
     cache.invalidate(ContextName.ORDER, 3)
-    assert set(cache._entries) == {(ContextName.PRODUCT, 7)}
+    assert cache.keys() == {(ContextName.ORDER, 2), (ContextName.PRODUCT, 7)}
+    cache.invalidate(ContextName.ORDER)
+    assert cache.keys() == {(ContextName.PRODUCT, 7)}
     cache.invalidate()
-    assert not cache._entries
+    assert len(cache) == 0
+
+    # Сброс другого контекста не отвязывает идущий запрос заказа
+    pending = asyncio.create_task(cache.get(ORDER_CONTEXT, api, 5))
+    await asyncio.sleep(0)
+    cache.invalidate(ContextName.PRODUCT)
+    assert (await pending).content_id == 5
+    assert cache.keys() == {(ContextName.ORDER, 5)}
 
 
 @async_test
@@ -227,7 +238,7 @@ async def test_invalidate_and_prefetch():
     assert order.content_id == 2
     assert api.api_v1.orders.order_info.await_count == 2
     assert api.api_v1.products.product_info.await_count == 1
-    assert not result._contexts and not cache._entries
+    assert not result._contexts and len(cache) == 0
 
 
 @async_test
@@ -293,44 +304,150 @@ def test_models_expose_unique_code_feedback_type_and_response_data():
 async def test_context_loaded_before_event_is_not_reused_for_it():
     """
     Что тестирует:
-        Правило «данные не старше события» в ContextCache.get (not_before).
+        Правило «данные не старше события» (not_before) для контекста с fresh_per_event (история чата).
     Порядок действий:
-        Событие момента 0 начинает долгий запрос заказа; в момент 1 событие с not_before=1 обращается
-        к тому же заказу, затем первый запрос завершается; после этого обращаются без not_before
+        Событие момента 0 начинает долгий запрос истории; в момент 1 событие с not_before=1 обращается
+        к той же истории, затем первый запрос завершается; после этого обращаются без not_before
         и с прежним not_before=0.
     Ожидаемый результат:
         Второе событие не присоединяется к начатому раньше запросу и получает новые данные;
         завершившийся позже старый запрос не перезаписывает кэш; обращения без not_before и с более
         ранним моментом берут свежую запись без новых запросов.
     Что предотвращает:
-        Состояние заказа, загруженное до появления события, в callback этого события.
+        Историю чата, загруженную до появления сообщения, в callback этого сообщения.
     """
     api = api_mock()
     release = asyncio.Event()
-    responses = iter([{"content_id": 1}, {"content_id": 2}])
+    responses = iter([[message(1)], [message(1), message(2)]])
 
-    async def order_info(**kwargs):
-        content = next(responses)
-        if content["content_id"] == 1:
+    async def list_messages(**kwargs):
+        messages = next(responses)
+        if len(messages) == 1:
             await release.wait()
-        return NS(content=content)
+        return NS(messages=messages)
 
-    api.api_v1.orders.order_info.side_effect = order_info
+    api.api_v1.chats.list_messages.side_effect = list_messages
     clock = Clock()
     cache = ContextCache(clock=clock)
 
-    early = asyncio.create_task(cache.get(ORDER_CONTEXT, api, 1, not_before=0))
+    def ids(history):
+        return [item.id for item in history.messages]
+
+    early = asyncio.create_task(cache.get(CHAT_HISTORY_CONTEXT, api, 1, not_before=0))
     await asyncio.sleep(0)
     clock.now = 1
-    late = await cache.get(ORDER_CONTEXT, api, 1, not_before=1)
+    late = await cache.get(CHAT_HISTORY_CONTEXT, api, 1, not_before=1)
     release.set()
 
-    assert (await early).content_id == 1
-    assert late.content_id == 2
-    assert (await cache.get(ORDER_CONTEXT, api, 1)).content_id == 2
-    assert (await cache.get(ORDER_CONTEXT, api, 1, not_before=0)).content_id == 2
-    assert api.api_v1.orders.order_info.await_count == 2
+    assert ids(await early) == [1]
+    assert ids(late) == [1, 2]
+    assert ids(await cache.get(CHAT_HISTORY_CONTEXT, api, 1)) == [1, 2]
+    assert ids(await cache.get(CHAT_HISTORY_CONTEXT, api, 1, not_before=0)) == [1, 2]
+    assert api.api_v1.chats.list_messages.await_count == 2
     assert not cache._pending
+
+
+@async_test
+async def test_stable_contexts_ignore_event_time_and_follow_their_ttl():
+    """
+    Что тестирует:
+        Переиспользование order_ctx, product_ctx и unique_code_ctx событиями следующих опросов.
+    Порядок действий:
+        Событие момента 0 загружает заказ, товар и уникальный код; затем события моментов 10, 119 и 121
+        (not_before равен моменту события) снова обращаются к ним; в конце время уходит далеко вперёд.
+    Ожидаемый результат:
+        До истечения TTL заказа (120 с) повторных запросов нет; после — один новый order_info;
+        товар перезапрашивается после 300 с, уникальный код не перезапрашивается никогда.
+    Что предотвращает:
+        Повторные запросы неизменных данных на каждом опросе (прежнее правило not_before для всех).
+    """
+    api = api_mock()
+    api.api_v1.orders.order_info.return_value = NS(content={"content_id": 1})
+    api.api_v1.products.product_info.return_value = NS(product=PRODUCT)
+    api.api_v1.orders.check_unique_code.return_value = NS(content={"inv": 1})
+    clock = Clock()
+    cache = ContextCache(clock=clock)
+
+    async def load_all():
+        now = cache.now()
+        await cache.get(ORDER_CONTEXT, api, 1, not_before=now)
+        await cache.get(PRODUCT_CONTEXT, api, 7, not_before=now)
+        await cache.get(UNIQUE_CODE_CONTEXT, api, "CODE", not_before=now)
+
+    for clock.now in (0, 10, 119):
+        await load_all()
+    assert api.api_v1.orders.order_info.await_count == 1
+    clock.now = 121
+    await load_all()
+    assert api.api_v1.orders.order_info.await_count == 2
+    assert api.api_v1.products.product_info.await_count == 1
+
+    clock.now = 10 ** 6
+    await load_all()
+    assert api.api_v1.products.product_info.await_count == 2
+    api.api_v1.orders.check_unique_code.assert_awaited_once_with(unique_code="CODE")
+
+
+@async_test
+async def test_cache_evicts_least_recently_used_entry_per_context():
+    """
+    Что тестирует:
+        Вытеснение при переполнении: LRU внутри сегмента контекста и независимость сегментов.
+    Порядок действий:
+        Лимит заказов — 2 (max_entries): загружает заказы 1 и 2 и товар, снова читает заказ 1,
+        загружает заказ 3, затем ещё 100 заказов.
+    Ожидаемый результат:
+        Вытесняется заказ 2 (давно не использованный), а не 1 (раньше записанный); поток заказов
+        не вытесняет товар; количество записей заказов не превышает лимит.
+    Что предотвращает:
+        Вытеснение часто нужного товара лавиной разовых заказов и потерю горячих записей.
+    """
+    api = api_mock()
+    api.api_v1.orders.order_info.side_effect = lambda invoice_id: NS(content={"content_id": invoice_id})
+    api.api_v1.products.product_info.return_value = NS(product=PRODUCT)
+    order_context = replace(ORDER_CONTEXT, max_entries=2)
+    cache = ContextCache()
+
+    await cache.get(order_context, api, 1)
+    await cache.get(order_context, api, 2)
+    await cache.get(PRODUCT_CONTEXT, api, 7)
+    await cache.get(order_context, api, 1)
+    await cache.get(order_context, api, 3)
+    assert cache.keys() == {(ContextName.ORDER, 1), (ContextName.ORDER, 3), (ContextName.PRODUCT, 7)}
+
+    for invoice_id in range(100, 200):
+        await cache.get(order_context, api, invoice_id)
+    assert (ContextName.PRODUCT, 7) in cache.keys()
+    assert len(cache) == 3
+    api.api_v1.products.product_info.assert_awaited_once()
+
+
+@async_test
+async def test_expired_entries_are_removed_on_write_without_access():
+    """
+    Что тестирует:
+        Вытеснение по времени независимо от переполнения и от обращения к ключу.
+    Порядок действий:
+        Загружает заказы 1 и 2, сдвигает время за TTL заказа и загружает заказ 3, не обращаясь к 1 и 2.
+    Ожидаемый результат:
+        Записи 1 и 2 удалены при записи 3, хотя кэш не переполнен; записи без срока остаются.
+    Что предотвращает:
+        Хранение устаревших записей до переполнения кэша, если к ним больше не обращаются.
+    """
+    api = api_mock()
+    api.api_v1.orders.order_info.side_effect = lambda invoice_id: NS(content={"content_id": invoice_id})
+    api.api_v1.orders.check_unique_code.return_value = NS(content={"inv": 1})
+    clock = Clock()
+    cache = ContextCache(clock=clock)
+
+    await cache.get(ORDER_CONTEXT, api, 1)
+    await cache.get(UNIQUE_CODE_CONTEXT, api, "CODE")
+    clock.now = 60
+    await cache.get(ORDER_CONTEXT, api, 2)
+    clock.now = ORDER_CONTEXT.ttl + 1
+    await cache.get(ORDER_CONTEXT, api, 3)
+
+    assert cache.keys() == {(ContextName.ORDER, 2), (ContextName.ORDER, 3), (ContextName.UNIQUE_CODE, "CODE")}
 
 
 @async_test
