@@ -15,7 +15,7 @@ import ggselflow.bot as bot_module
 import ggselflow.event_dispatcher as dispatcher_module
 from ggselflow import Bot
 from ggselflow.event_loop import EventLoop
-from ggselflow.handlers.cache import OrderCache
+from ggselflow.handlers.seen_events import SeenSales
 from ggselflow.handlers.order_handler import OrderHandler
 from tests.helpers import async_test, chat, invoice, message, snapshots, spin_until
 
@@ -55,7 +55,11 @@ async def test_bot_delivers_each_new_event_once_and_answers_through_its_api(bot,
         NS(items=[chat(1, last_message="old")]),
         NS(items=[chat(1, last_message="new")]),
     )
-    chats_api.list_messages.return_value = NS(messages=[message(5, "где мой ключ?")])
+    # Непрочитанное до запуска сообщение 4 возвращается и вместе с новым: оно не должно доставляться
+    chats_api.list_messages.side_effect = snapshots(
+        NS(messages=[message(4, "старое")]),
+        NS(messages=[message(4, "старое"), message(5, "где мой ключ?")]),
+    )
     orders_api.last_sales.side_effect = snapshots(
         NS(sales=[invoice(1)]),
         NS(sales=[invoice(1), invoice(2)]),
@@ -104,7 +108,7 @@ async def test_handler_is_not_polled_again_while_its_request_is_pending(api):
     Ожидаемый результат:
         Пока запрос не завершён, API вызван ровно один раз; после завершения опрос продолжается.
     Что предотвращает:
-        Лавину параллельных запросов при медленном API и гонки за общий кэш обработчика,
+        Лавину параллельных запросов при медленном API и гонки за общие отметки обработчика,
         из-за которых одно событие может быть доставлено дважды.
     """
     release = asyncio.Event()
@@ -114,7 +118,7 @@ async def test_handler_is_not_polled_again_while_its_request_is_pending(api):
         return NS(sales=[])
 
     func_api = AsyncMock(side_effect=slow_sales)
-    handler = OrderHandler(func_api, {}, api, OrderCache())
+    handler = OrderHandler(func_api, {}, api, SeenSales())
     loop = EventLoop(0.001, {handler.HANDLER_TITLE: handler})
     listening = asyncio.create_task(loop.listen())
     try:
@@ -147,7 +151,7 @@ async def test_slow_callback_does_not_block_polling_or_repeat_delivery(api):
         NS(sales=[]),
         NS(sales=[invoice(1)]),
     ))
-    handler = OrderHandler(func_api, {}, api, OrderCache())
+    handler = OrderHandler(func_api, {}, api, SeenSales())
     started = []
     never = asyncio.Event()
 
@@ -166,3 +170,183 @@ async def test_slow_callback_does_not_block_polling_or_repeat_delivery(api):
         await stop(listening)
 
     assert started == [1]
+
+
+@async_test
+async def test_bot_debug_option_delivers_unread_messages_from_start(api, monkeypatch):
+    """
+    Что тестирует:
+        Передачу Bot(receive_unread_on_start=True) до ChatHandler через EventDispatcher.
+    Порядок действий:
+        Запускает бота, у которого при старте в чате уже есть непрочитанное сообщение.
+    Ожидаемый результат:
+        Сообщение доставляется один раз, несмотря на то что пришло до запуска.
+    Что предотвращает:
+        Недоступность режима отладки бизнес-логики на существующих непрочитанных сообщениях.
+    """
+    monkeypatch.setattr(dispatcher_module, "AsyncGClient", Mock())
+    monkeypatch.setattr(dispatcher_module, "GgselApiMaster", Mock(return_value=api))
+    monkeypatch.setattr(bot_module.ApiLimiter, "configure", Mock())
+    bot = Bot("key", "token", delay=0.001, receive_unread_on_start=True)
+    chats_api = api.api_v1.chats
+    chats_api.list_chats.return_value = NS(items=[chat(1, last_message="old")])
+    chats_api.list_messages.return_value = NS(messages=[message(4, "старое")])
+    received = []
+
+    @bot.subscribe.message()
+    async def on_message(result):
+        received.append(result.message)
+
+    running = asyncio.create_task(bot.run())
+    try:
+        await spin_until(lambda: received and chats_api.list_chats.await_count >= 4)
+    finally:
+        await stop(running)
+
+    assert received == ["старое"]
+
+
+@async_test
+async def test_subscription_added_during_iteration_does_not_start_second_poll(api):
+    """
+    Что тестирует:
+        Повторную подписку на событие, пока его обработчик опрашивается (REVIEW #06).
+    Порядок действий:
+        Producer запускает update с незавершённым запросом; в это время реестр снова получает
+        тот же handler, как это делает EventDispatcher._subscribe при новом декораторе.
+    Ожидаемый результат:
+        Пока итерация не завершена, второй запрос не отправляется; после ответа опрос продолжается.
+    Что предотвращает:
+        Параллельный опрос одного handler и гонку изменений его отметок.
+    """
+    release = asyncio.Event()
+
+    async def slow_sales(**kwargs):
+        await release.wait()
+        return NS(sales=[])
+
+    api.api_v1.orders.last_sales.side_effect = slow_sales
+    handler = OrderHandler(api.api_v1.orders.last_sales, {"top": 25}, api, SeenSales())
+    registry = {handler.HANDLER_TITLE: handler}
+    loop = EventLoop(0.001, registry)
+    listen = asyncio.create_task(loop.listen())
+    try:
+        await spin_until(lambda: api.api_v1.orders.last_sales.await_count == 1)
+        registry[handler.HANDLER_TITLE] = handler
+        for _ in range(20):
+            await asyncio.sleep(0.001)
+        assert api.api_v1.orders.last_sales.await_count == 1
+        assert handler.is_running
+
+        release.set()
+        await spin_until(lambda: api.api_v1.orders.last_sales.await_count >= 2)
+    finally:
+        await stop(listen)
+
+
+@async_test
+async def test_callback_tasks_are_referenced_until_finished(api):
+    """
+    Что тестирует:
+        Хранение ссылок на задачи callback-функций в Handler.
+    Порядок действий:
+        Уведомляет о событии callback, который ждёт сигнала, и проверяет набор фоновых задач.
+    Ожидаемый результат:
+        Пока callback выполняется, его задача есть в Handler._background_tasks; после — удалена.
+    Что предотвращает:
+        Сборку незавершённой задачи сборщиком мусора: event loop хранит лишь слабые ссылки.
+    """
+    handler = OrderHandler(api.api_v1.orders.last_sales, {}, api, SeenSales())
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def callback(_):
+        started.set()
+        await release.wait()
+
+    handler.register(callback, {})
+    handler._notify([NS(contains=lambda **_: True)])
+    await started.wait()
+    assert len(handler._background_tasks) == 1
+
+    release.set()
+    await spin_until(lambda: not handler._background_tasks)
+
+
+@async_test
+async def test_result_queue_tasks_are_referenced_until_finished():
+    """
+    Что тестирует:
+        Хранение ссылок на задачи EventLoop._done_callback, ожидающие места в очереди результатов.
+    Порядок действий:
+        Заполняет очередь результатов, вызывает _done_callback и проверяет набор фоновых задач
+        EventLoop; затем освобождает место в очереди.
+    Ожидаемый результат:
+        Пока результат ждёт места, задача есть в EventLoop._background_tasks; после передачи — удалена,
+        а результат попал в очередь.
+    Что предотвращает:
+        Сборку незавершённой задачи сборщиком мусора и потерю результата опроса
+        (тот же класс дефекта, что исправлен в Handler._spawn).
+    """
+    loop = EventLoop(0.01, {})
+    loop._result_task_queue = asyncio.Queue(maxsize=1)
+    loop._result_task_queue.put_nowait("busy")
+    task = asyncio.create_task(asyncio.sleep(0))
+    await task
+
+    loop._done_callback(task, Mock())
+    await asyncio.sleep(0)
+    assert len(loop._background_tasks) == 1
+
+    assert loop._result_task_queue.get_nowait() == "busy"
+    await spin_until(lambda: not loop._background_tasks)
+    assert loop._result_task_queue.get_nowait()[0] is task
+
+
+@async_test
+async def test_cancelled_dispatch_restores_seen_events(api):
+    """
+    Что тестирует:
+        Откат отметок при отмене незавершённого dispatch (REVIEW #05).
+    Порядок действий:
+        Прогревает OrderHandler, затем отменяет dispatch, который успел записать маркер новой продажи.
+    Ожидаемый результат:
+        CancelledError распространяется, отметки возвращаются к состоянию последней успешной итерации.
+    Что предотвращает:
+        Потерю события: маркер необработанной продажи остался бы в отметках и подавил бы её навсегда.
+    """
+    handler = OrderHandler(api.api_v1.orders.last_sales, {}, api, SeenSales())
+    await handler._dispatch_safely(NS(sales=[invoice(1)]))
+    blocked = asyncio.Event()
+
+    async def blocking_dispatch(result):
+        handler._seen.add(2, "new")
+        await blocked.wait()
+
+    handler._dispatch = blocking_dispatch
+    task = asyncio.create_task(handler._dispatch_safely(NS(sales=[])))
+    await spin_until(lambda: handler._seen.has_key(2))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert handler._seen._state == {1: "first"}
+
+
+def test_order_cache_evicts_oldest_sales_over_limit():
+    """
+    Что тестирует:
+        Ограничение размера SeenSales (REVIEW #20).
+    Порядок действий:
+        Добавляет в отметки с лимитом 2 три продажи, повторно обновляя первую.
+    Ожидаемый результат:
+        Вытесняется давно не обновлявшаяся продажа, свежие маркеры сохраняются.
+    Что предотвращает:
+        Неограниченный рост памяти долго работающего бота.
+    """
+    seen = SeenSales(max_size=2)
+    seen.add(1, "a")
+    seen.add(2, "b")
+    seen.add(1, "a")
+    seen.add(3, "c")
+
+    assert seen._state == {1: "a", 3: "c"}

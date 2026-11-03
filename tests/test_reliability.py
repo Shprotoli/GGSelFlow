@@ -1,5 +1,5 @@
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
@@ -16,6 +16,7 @@ from ggselflow.event_dispatcher import EventDispatcher
 from ggselflow.event_loop import EventLoop
 from ggselflow.exceptions import (
     ConfigurationException,
+    ErrorCode,
     ExternalServiceException,
     InvalidStateException,
     NotFoundException,
@@ -23,16 +24,17 @@ from ggselflow.exceptions import (
     ResponseValidationException,
     ValidationException,
 )
-from ggselflow.handlers.cache import ChatCache, OrderCache
+from ggselflow.handlers.seen_events import SeenChats, SeenSales
 from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
-from ggselflow.other.models import MessageHandlerResult, OrderHandlerResult
-from ggselflow.other.models.api import ChatData, OrderData
-from ggselflow.other.models.base import BaseSchema
-from ggselflow.other.models.api.order import ProductData
-from ggselflow.other.models.api.other import UniqueCodeStateData
-from ggselflow.other.tool.project.validation import require_api, api_error_from_status, call_ggsel_api, to_project_exception
-from ggselflow.other.tool import Date
+from ggselflow.models import MessageHandlerResult, OrderHandlerResult
+from ggselflow.models.api import InvoiceData, OrderData
+from ggselflow.models.base import BaseSchema
+from ggselflow.models.api.order import ProductData
+from ggselflow.models.api.other import UniqueCodeStateData
+from ggselflow.api.calls import require_api, api_error_from_status, call_ggsel_api, parse_items, to_project_exception
+from ggselflow.filters import Date
+from ggselflow.settings import validate_credentials, validate_limit
 from tests.helpers import api_mock, async_test, chat, invoice, message, spin_until
 
 
@@ -170,7 +172,7 @@ async def test_worker_recovers_handler_after_transport_failure():
         AsyncMock(side_effect=httpx.ConnectError("offline")),
         {},
         api_mock(),
-        OrderCache(),
+        SeenSales(),
     )
     registry = {}
     loop = EventLoop(0.01, registry)
@@ -188,53 +190,60 @@ async def test_worker_recovers_handler_after_transport_failure():
 async def test_order_handler_restores_cache_for_invalid_sales_collection():
     """
     Что тестирует:
-        Откат OrderCache при ответе с sales не в виде списка.
+        Откат SeenSales при ответе с sales не в виде списка.
     Порядок действий:
-        Создаёт резервную копию кэша, меняет значение и передаёт sales=None.
+        Создаёт резервную копию отметок, меняет значение и передаёт sales=None.
     Ожидаемый результат:
         Кэш возвращается к резервной копии без выброса низкоуровневой ошибки.
     Что предотвращает:
         Пропуск или дублирование заказов после некорректного ответа GGSel.
     """
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
-    handler._cache.add(1, "saved")
-    handler._cache.backup_state()
-    handler._cache.add(1, "changed")
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
+    handler._seen.add(1, "saved")
+    handler._seen.backup_state()
+    handler._seen.add(1, "changed")
 
-    await handler._dispatch(NS(sales=None))
+    await handler._dispatch_safely(NS(sales=None))
 
-    assert handler._cache.get(1) == "saved"
+    assert handler._seen.get(1) == "saved"
 
 
-def test_chat_handler_keeps_message_responses_matched_to_their_chat():
+@async_test
+async def test_chat_handler_keeps_message_responses_matched_to_their_chat():
     """
     Что тестирует:
         Сопоставление каждого ответа list_messages только с соответствующим чатом.
     Порядок действий:
-        Передаёт два чата и два списка сообщений с разными текстами.
+        После прогрева пустым снимком передаёт снимок из двух чатов; list_messages отвечает
+        каждому чату своим сообщением.
     Ожидаемый результат:
-        Формируются два контекста с правильными chat_id и текстами.
+        Callback получает два события с правильными chat_id и текстами, по одному на чат.
     Что предотвращает:
         Перемешивание сообщений разных заказов и умножение callback-событий.
     """
-    handler = ChatHandler(AsyncMock(), {}, api_mock(), ChatCache())
-    contexts, retry_ids = handler._build_message_contexts(
-        [1, 2],
-        [ChatData.model_validate(chat(id_i=1)), ChatData.model_validate(chat(id_i=2))],
-        [NS(messages=[message(1, "first")]), NS(messages=[message(2, "second")])],
+    api = api_mock()
+    texts = {1: "first", 2: "second"}
+    api.api_v1.chats.list_messages.side_effect = (
+        lambda id_i, newer: NS(messages=[message(id_i, texts[id_i])])
     )
+    handler = ChatHandler(AsyncMock(), {}, api, SeenChats())
+    delivered = []
 
-    assert [(context.chat_id, context.message) for context in contexts] == [
-        (1, "first"),
-        (2, "second"),
-    ]
-    assert retry_ids == set()
+    async def callback(result):
+        delivered.append((result.chat_id, result.message))
+
+    handler.register(callback)
+    await handler._dispatch_safely(NS(items=[]))
+    await handler._dispatch_safely(NS(items=[chat(id_i=1), chat(id_i=2)]))
+    await spin_until(lambda: len(delivered) == 2)
+
+    assert sorted(delivered) == [(1, "first"), (2, "second")]
 
 
 def test_handlers_keep_empty_markers_as_cached_values():
     """
     Что тестирует:
-        Различение отсутствующего ключа кэша и пустого маркера продажи.
+        Различение отсутствующего ключа отметок и пустого маркера продажи.
     Порядок действий:
         Дважды передаёт одну продажу с пустой строкой даты.
     Ожидаемый результат:
@@ -242,13 +251,13 @@ def test_handlers_keep_empty_markers_as_cached_values():
     Что предотвращает:
         Бесконечную повторную доставку при допустимом пустом маркере внешней системы.
     """
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
     first, repeated = [], []
 
     handler._collect_new_sales(NS(sales=[invoice(date="")]), first)
     handler._collect_new_sales(NS(sales=[invoice(date="")]), repeated)
 
-    assert first == [invoice(date="")]
+    assert first == [InvoiceData.model_validate(invoice(date=""))]
     assert repeated == []
 
 
@@ -266,7 +275,7 @@ async def test_callback_failure_is_logged_without_stopping_other_work(monkeypatc
     """
     logger = Mock()
     monkeypatch.setattr(handler_module, "logger", logger)
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
 
     async def broken_callback(context):
         raise RuntimeError("broken callback")
@@ -303,19 +312,20 @@ def test_models_accept_documented_nullable_fields_and_safe_date_comparison():
     Что тестирует:
         Обработку nullable-полей API и несопоставимых дат в фильтрах.
     Порядок действий:
-        Создаёт модели без nullable-полей и сравнивает timezone-aware дату с naive датой.
+        Создаёт модели без nullable-полей, сравнивает timezone-aware дату с naive датой
+        и datetime с date.
     Ожидаемый результат:
-        Модели создаются, а несопоставимое условие возвращает False.
+        Модели создаются; aware и naive даты сравниваются в локальном времени,
+        а несопоставимое условие (datetime и date) возвращает False.
     Что предотвращает:
         Ошибку десериализации допустимого ответа и падение callback-фильтра на датах.
     """
     assert OrderData(content_id=1).item_id is None
     assert ProductData(id=1, name="product", price_rub=1, price_usd=1, price_eur=1).price_uah is None
     assert UniqueCodeStateData().date_check is None
-    assert not (
-        Date.lt(datetime(2026, 1, 1, tzinfo=UTC))
-        == datetime(2026, 1, 1)
-    )
+    aware = datetime(2026, 1, 1, tzinfo=UTC)
+    assert Date.eq(aware) == aware.astimezone().replace(tzinfo=None)
+    assert not (Date.lt(date(2026, 1, 1)) == datetime(2026, 1, 1))
 
 
 def test_bot_and_dispatcher_reject_invalid_configuration(monkeypatch):
@@ -349,11 +359,11 @@ def test_bot_and_dispatcher_reject_invalid_configuration(monkeypatch):
 
     for api_key, token, code in (("", "token", "MISSING_API_KEY"), ("key", "", "MISSING_TOKEN")):
         with pytest.raises(ConfigurationException) as caught:
-            EventDispatcher._validate_credentials(api_key, token)
+            validate_credentials(api_key, token)
         assert caught.value.code == code
 
     with pytest.raises(ConfigurationException) as caught:
-        Bot._validate_limit("limit_async_requests", 0)
+        validate_limit("limit_async_requests", 0)
     assert caught.value.code == "INVALID_REQUEST_LIMIT"
 
     dispatcher = NS(subscribed={})
@@ -448,7 +458,7 @@ async def test_event_loop_cleans_up_listen_and_handles_cancelled_or_broken_work(
     monkeypatch.setattr(event_loop_module, "logger", logger)
     registry = {}
     loop = EventLoop(0.01, registry)
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
     worker = asyncio.create_task(loop.worker())
     cancelled = asyncio.create_task(asyncio.sleep(1))
     cancelled.cancel()
@@ -515,29 +525,31 @@ def test_handlers_reject_invalid_records_and_chat_response_shapes(monkeypatch):
     Что тестирует:
         Изоляцию неверных элементов API и отказ от обработки коллекций неверного типа.
     Порядок действий:
-        Передаёт handlers повреждённый элемент, ChatHandler — items не списком и несогласованные списки сообщений.
+        Передаёт handlers повреждённый элемент, ChatHandler — items не списком.
     Ожидаемый результат:
-        Неверный элемент и структурные ошибки становятся ResponseValidationException без изменения кэша.
+        Неверный элемент пропускается без отметки, список неверного типа становится
+        ResponseValidationException; parse_items без on_invalid по-прежнему отклоняет элемент.
     Что предотвращает:
-        Падение всего цикла из-за одной повреждённой продажи или чата и неверное сопоставление ответов.
+        Падение всего цикла из-за одной повреждённой продажи или чата.
     """
     chat_logger = Mock()
     order_logger = Mock()
     monkeypatch.setattr("ggselflow.handlers.chat_handler.logger", chat_logger)
     monkeypatch.setattr("ggselflow.handlers.order_handler.logger", order_logger)
-    chat_handler = ChatHandler(AsyncMock(), {}, api_mock(), ChatCache())
-    order_handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    chat_handler = ChatHandler(AsyncMock(), {}, api_mock(), SeenChats())
+    order_handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
 
     collected = []
-    with pytest.raises(ResponseValidationException):
-        order_handler._collect_new_sales(NS(sales=[{}]), collected)
-    assert collected == []
+    order_handler._collect_new_sales(NS(sales=[{}]), collected)
+    assert collected == [] and order_handler._seen._state == {}
     with pytest.raises(ResponseValidationException):
         chat_handler._prepare_new_chat_requests(NS(items=None), set(), [])
-    with pytest.raises(ResponseValidationException):
-        chat_handler._build_message_contexts([1], [], [])
-    with pytest.raises(ResponseValidationException):
-        chat_handler._prepare_new_chat_requests(NS(items=[{}]), set(), [])
+    assert chat_handler._prepare_new_chat_requests(NS(items=[{}]), set(), []) == ([], [])
+    assert chat_handler._seen._state == {}
+    with pytest.raises(ResponseValidationException) as error:
+        parse_items([{}], InvoiceData, list_code=ErrorCode.INVALID_SALES_RESPONSE,
+                    item_code=ErrorCode.INVALID_SALE_ITEM, subject="продаж")
+    assert error.value.code == ErrorCode.INVALID_SALE_ITEM
 
 
 @async_test
@@ -548,13 +560,13 @@ async def test_handler_validation_and_safe_wrapper_paths(monkeypatch):
     Порядок действий:
         Регистрирует неверные значения, фильтр с исключением, синхронный callback и аварийный _dispatch.
     Ожидаемый результат:
-        Возникают ValidationException либо ошибка только логируется с восстановлением кэша.
+        Возникают ValidationException либо ошибка только логируется с восстановлением отметок.
     Что предотвращает:
-        Необработанные ошибки фоновых callback и повреждённый кэш после сбоя dispatch.
+        Необработанные ошибки фоновых callback и повреждённые отметки после сбоя dispatch.
     """
     logger = Mock()
     monkeypatch.setattr(handler_module, "logger", logger)
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
 
     with pytest.raises(ValidationException):
         handler.register(None, {})
@@ -567,13 +579,13 @@ async def test_handler_validation_and_safe_wrapper_paths(monkeypatch):
     handler._notify([broken_context])
     await handler._run_callback(lambda context: None, broken_context)
 
-    handler._cache.add(1, "saved")
-    handler._cache.backup_state()
-    handler._cache.add(1, "changed")
+    handler._seen.add(1, "saved")
+    handler._seen.backup_state()
+    handler._seen.add(1, "changed")
     handler._dispatch = AsyncMock(side_effect=RuntimeError("broken dispatch"))
     await handler._dispatch_safely(NS())
 
-    assert handler._cache.get(1) == "saved"
+    assert handler._seen.get(1) == "saved"
     assert logger.exception.call_count == 3
 
 
@@ -587,9 +599,9 @@ async def test_handler_propagates_cancellation_without_losing_its_contract():
     Ожидаемый результат:
         Каждая операция завершается CancelledError, не преобразуясь в ошибку данных.
     Что предотвращает:
-        Неправильное восстановление кэша и ложные ошибки при штатной остановке приложения.
+        Неправильное восстановление отметок и ложные ошибки при штатной остановке приложения.
     """
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
     blocker = asyncio.Event()
 
     async def wait_forever(*args, **kwargs):

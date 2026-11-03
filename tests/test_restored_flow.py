@@ -10,47 +10,47 @@ import ggselflow.bot as bot_module
 import ggselflow.event_dispatcher as dispatcher_module
 from ggselflow import Bot
 from ggselflow.event_loop import EventLoop
-from ggselflow.handlers.cache import ChatCache, OrderCache
+from ggselflow.handlers.seen_events import SeenChats, SeenSales
 from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
-from ggselflow.other.models import MessageHandlerResult, OrderHandlerResult
-from ggselflow.other.models.base import BaseSchema
-from ggselflow.other.models.api import OrderData
-from ggselflow.other.tool import Date
+from ggselflow.models import MessageHandlerResult, OrderHandlerResult
+from ggselflow.models.base import BaseSchema
+from ggselflow.models.api import OrderData
+from ggselflow.filters import Date
 from tests.helpers import async_test, api_mock, chat, invoice, message, spin_until
 
 
 @pytest.fixture
 def chat_handler(api):
-    return ChatHandler(AsyncMock(), {}, api, ChatCache())
+    return ChatHandler(AsyncMock(), {}, api, SeenChats())
 
 
 @pytest.fixture
 def order_handler(api):
-    return OrderHandler(AsyncMock(), {}, api, OrderCache())
+    return OrderHandler(AsyncMock(), {}, api, SeenSales())
 
 
 @async_test
-async def test_shared_iteration_helpers_preserve_warmup_and_cache(order_handler):
+async def test_shared_iteration_helpers_preserve_warmup_and_seen_events(order_handler):
     """
     Что тестирует:
         Общий финал успешной итерации Handler.
     Порядок действий:
-        Изменяет кэш, завершает итерацию, затем повторяет её без инкремента.
+        Изменяет отметки, завершает итерацию, затем повторяет её без инкремента.
     Ожидаемый результат:
         Кэш резервируется, счётчик сохраняет ожидаемое значение, ненулевой счётчик означает прогрев.
     Что предотвращает:
-        Расхождение правил прогрева и резервирования кэша между ChatHandler и OrderHandler.
+        Расхождение правил прогрева и резервирования отметок между ChatHandler и OrderHandler.
     """
-    order_handler._cache.add(1, "first")
+    order_handler._seen.add(1, "first")
     order_handler._finish_iteration()
     assert order_handler.is_warmed_up
-    assert order_handler._cache.state_and_backup_equals()
+    assert order_handler._seen.state_and_backup_equals()
 
-    order_handler._cache.add(1, "second")
+    order_handler._seen.add(1, "second")
     order_handler._finish_iteration(increment=0)
     assert order_handler._success_iteration == 1
-    assert order_handler._cache.state_and_backup_equals()
+    assert order_handler._seen.state_and_backup_equals()
 
     order_handler._success_iteration = -1
     assert order_handler.is_warmed_up
@@ -59,29 +59,29 @@ async def test_shared_iteration_helpers_preserve_warmup_and_cache(order_handler)
 def test_shared_attribute_error_recovery_uses_supplied_logger(order_handler):
     """
     Что тестирует:
-        Общий откат кэша при AttributeError.
+        Общий откат отметок при AttributeError.
     Порядок действий:
-        Создаёт резервную копию, меняет кэш и передаёт ошибку с mock-логгером.
+        Создаёт резервную копию, меняет отметки и передаёт ошибку с mock-логгером.
     Ожидаемый результат:
-        Логгер вызывается, а кэш возвращается к резервной копии.
+        Логгер вызывается, а отметки возвращаются к резервной копии.
     Что предотвращает:
         Потерю состояния после ошибки разбора API-ответа и смену логгера конкретного обработчика.
     """
-    order_handler._cache.add(1, "first")
-    order_handler._cache.backup_state()
-    order_handler._cache.add(1, "second")
+    order_handler._seen.add(1, "first")
+    order_handler._seen.backup_state()
+    order_handler._seen.add(1, "second")
     logger = Mock()
     error = AttributeError("missing")
     order_handler._recover_after_attribute_error(error, logger)
     logger.exception.assert_called_once()
-    assert order_handler._cache.get(1) == "first"
+    assert order_handler._seen.get(1) == "first"
 
 
-@pytest.mark.parametrize("cache_type", [ChatCache, OrderCache])
-def test_original_cache_backup_and_recovery(cache_type):
+@pytest.mark.parametrize("seen_type", [SeenChats, SeenSales])
+def test_original_seen_events_backup_and_recovery(seen_type):
     """
     Что тестирует:
-        Базовый lifecycle Cache для кэша чатов и заказов.
+        Базовый lifecycle SeenEvents для отметок чатов и продаж.
     Порядок действий:
         Сохраняет состояние, меняет его, восстанавливает и удаляет ключи.
     Ожидаемый результат:
@@ -89,20 +89,20 @@ def test_original_cache_backup_and_recovery(cache_type):
     Что предотвращает:
         Непредсказуемую дедупликацию после ошибки обработчика.
     """
-    cache = cache_type()
-    key = 1 if cache_type is ChatCache else "key"
-    other_key = 2 if cache_type is ChatCache else "other"
-    cache.add(key, "before")
-    cache.backup_state()
-    cache.add(key, "after")
-    cache.add(other_key, "new")
-    assert not cache.state_and_backup_equals()
-    cache.recover()
-    assert cache.get(key) == "before"
-    assert cache.get("other") is None
-    assert cache.state_and_backup_equals()
-    cache.delete_keys([key, "absent"])
-    assert cache.get(key) is None
+    seen = seen_type()
+    key = 1 if seen_type is SeenChats else "key"
+    other_key = 2 if seen_type is SeenChats else "other"
+    seen.add(key, "before")
+    seen.backup_state()
+    seen.add(key, "after")
+    seen.add(other_key, "new")
+    assert not seen.state_and_backup_equals()
+    seen.recover()
+    assert seen.get(key) == "before"
+    assert seen.get("other") is None
+    assert seen.state_and_backup_equals()
+    seen.delete_keys([key, "absent"])
+    assert seen.get(key) is None
 
 
 @async_test
@@ -189,7 +189,7 @@ async def test_producer_removes_handler_until_dispatch_returns_it():
     Что предотвращает:
         Параллельный повторный опрос одного события.
     """
-    handler = Mock()
+    handler = Mock(is_running=False)
     registry = {"order": handler}
     loop = EventLoop(0.01, registry)
     producer = asyncio.create_task(loop.producer())

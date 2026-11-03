@@ -1,92 +1,76 @@
 from ggsel_py.tools.handlers import ApiResult
-from pydantic import ValidationError
 
-from ggselflow.exceptions import ProjectException, ResponseValidationException
-from ggselflow.other.tool.project.validation import to_project_exception
-from ggselflow.other.typing import EmptyList, InvoiceItem
-from ggselflow.other.logger.loggers import GLogger, TimeLogger
-from ggselflow.handlers.cache import OrderCache
+from ggselflow.enums import EventType, Operation
+from ggselflow.exceptions import ErrorCode
+from ggselflow.typing import EmptyList, InvoiceItem
+from ggselflow.logger.loggers import GLogger, TimeLogger
+from ggselflow.handlers.seen_events import SeenSales
 from ggselflow.handlers.handler import Handler
-from ggselflow.other.models import OrderHandlerResult
-from ggselflow.other.models.api import InvoiceData
+from ggselflow.models import OrderHandlerResult
+from ggselflow.models.api import InvoiceData
 
 logger = GLogger(__name__)
 
 
 class OrderHandler(Handler):
-    HANDLER_TITLE = "order"
+    HANDLER_TITLE = EventType.ORDER
+    API_OPERATION = Operation.LAST_SALES
 
     def _collect_new_sales(
             self,
             result: ApiResult,
-            results_api: EmptyList[InvoiceItem],
+            results_api: EmptyList[InvoiceData],
     ) -> None:
         """
-        Собирает новые заказы и обновляет кэш их маркеров.
+        Собирает новые заказы и обновляет отметки о просмотре.
 
-        Метод проверяет продажи по состоянию cache и добавляет новые элементы
+        Метод проверяет продажи по отметкам просмотренных продаж и добавляет новые элементы
         в переданный пустой список. Дополнительные API-запросы не выполняются.
 
         :param result:
             Результат запроса с информацией о продажах.
 
         :param results_api:
-            Пустой список, который метод заполняет новыми продажами.
+            Пустой список, который метод заполняет новыми продажами (уже разобранными в InvoiceData).
         """
-        cache_: OrderCache = self._cache
+        seen_: SeenSales = self._seen
         sales: list[InvoiceItem] = result.sales
-        if not isinstance(sales, list):
-            raise ResponseValidationException(
-                "GGSel API вернул список продаж в неверном формате.",
-                code="INVALID_SALES_RESPONSE",
-            )
+        sales_data = self._parse_snapshot(
+            sales,
+            InvoiceData,
+            list_code=ErrorCode.INVALID_SALES_RESPONSE,
+            item_code=ErrorCode.INVALID_SALE_ITEM,
+            subject="продаж",
+            id_field="invoice_id",
+        )
 
-        for sale in sales:
-            try:
-                sale_data = InvoiceData.model_validate(sale)
-            except ValidationError as error:
-                raise ResponseValidationException(
-                    "GGSel API вернул продажу в неверном формате.",
-                    code="INVALID_SALE_ITEM",
-                    cause=error,
-                ) from error
-
+        for sale_data in sales_data:
             invoice_id = sale_data.invoice_id
             date_sale = sale_data.date
 
-            if not cache_.has_key(invoice_id) or not cache_.value_equals(invoice_id, date_sale):
+            if seen_.is_changed(invoice_id, date_sale):
                 logger.info(
                     f"Обнаружен новый заказ [invoice_id: {invoice_id} | Дата: {date_sale}]")
 
-                cache_.add(invoice_id, date_sale)
+                seen_.add(invoice_id, date_sale)
 
-                results_api.append(sale)
+                results_api.append(sale_data)
 
         logger.debug(
             f"Количество новых заказов {len(results_api)}")
 
-    async def _dispatch(self, result: ApiResult):
-        try:
-            with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
-                results_api: list[InvoiceItem] = []
+    async def _dispatch(self, result: ApiResult) -> int:
+        with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
+            results_api: list[InvoiceData] = []
 
-                # Внутри функции меняется `results_api`!!!
-                self._collect_new_sales(result, results_api=results_api)
+            # Внутри функции меняется `results_api`!!!
+            self._collect_new_sales(result, results_api=results_api)
 
-                contexts = []
-                for sale in results_api:
-                    context = OrderHandlerResult(
-                        result_api=InvoiceData.model_validate(sale),
-                    )
-                    context.bind_api(self.api)
-                    contexts.append(context)
+            contexts = [
+                self._bind_result(OrderHandlerResult(result_api=sale))
+                for sale in results_api
+            ]
 
-                if self.is_warmed_up:
-                    self._notify(contexts)
-        except (ProjectException, AttributeError, KeyError, TypeError, ValueError, ValidationError) as error:
-            self._recover_after_error(
-                to_project_exception(error, operation=self.HANDLER_TITLE),
-                logger,
-            )
-        else:
-            self._finish_iteration()
+            if self.is_warmed_up:
+                self._notify(contexts)
+        return 1

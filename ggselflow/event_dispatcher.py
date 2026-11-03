@@ -4,9 +4,11 @@ from ggsel_py import GgselApiMaster, AsyncGClient
 
 import ggselflow.globals as gg_globals
 from ggselflow.handlers import Handler, ChatHandler, OrderHandler
-from ggselflow.handlers.cache import ChatCache, OrderCache
-from ggselflow.exceptions import ConfigurationException
-from ggselflow.other.logger.loggers import GLogger
+from ggselflow.api.contexts import ContextCache
+from ggselflow.filters.field import Filter, combine
+from ggselflow.handlers.seen_events import SeenChats, SeenSales
+from ggselflow.settings import LAST_SALES_TOP, validate_credentials
+from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
 
@@ -18,10 +20,11 @@ class EventDispatcher:
             self,
             api_key: str,
             token: str,
+            receive_unread_on_start: bool = False,
     ):
-        self._validate_credentials(api_key, token)
+        validate_credentials(api_key, token)
         self._init_api(api_key, token)
-        self._init_handlers()
+        self._init_handlers(receive_unread_on_start)
 
         self._subscribed_events = {}
 
@@ -29,25 +32,27 @@ class EventDispatcher:
     def subscribed(self) -> dict:
         return self._subscribed_events
 
-    def message(self, match_all=False, **match_field):
+    def message(self, *filters: Filter | Callable, match_all: bool = False, **match_field):
+        """
+        Подписка на новые сообщения в чатах заказов.
+
+        :param filters: Фильтры :py:data:`F` или функции ``result -> bool``; должны выполняться все.
+        :param match_field: Прежний формат: поиск полей по имени во всём результате (``contains``).
+        """
+        return self._decorator(self._chat_handler, combine(*filters, match_all=match_all, **match_field))
+
+    def order(self, *filters: Filter | Callable, match_all: bool = False, **match_field):
+        """Подписка на новые продажи; фильтры — как у :py:meth:`message`."""
+        return self._decorator(self._order_handler, combine(*filters, match_all=match_all, **match_field))
+
+    def _decorator(self, handler: Handler, filter_: Filter):
+        # Фильтр собирается при объявлении: ошибка в нём видна сразу, а не при первом событии
         def decorator(func: Callable):
             self._subscribe(
-                handler_title=self._chat_handler.HANDLER_TITLE,
-                handler=self._chat_handler,
+                handler_title=handler.HANDLER_TITLE,
+                handler=handler,
             )
-            self._chat_handler.register(func, {"match_all": match_all, **match_field})
-
-            return func
-
-        return decorator
-
-    def order(self, match_all=False, **match_field):
-        def decorator(func: Callable):
-            self._subscribe(
-                handler_title=self._order_handler.HANDLER_TITLE,
-                handler=self._order_handler,
-            )
-            self._order_handler.register(func, {"match_all": match_all, **match_field})
+            handler.register(func, filter_)
 
             return func
 
@@ -62,22 +67,27 @@ class EventDispatcher:
 
         logger.info(f"Зарегистрировано новое событие `{handler_title}` <class: {handler.__class__.__name__}>")
 
-    def _init_handlers(self):
+    def _init_handlers(self, receive_unread_on_start: bool = False):
+        # Один кэш ленивых контекстов на Bot: события обоих обработчиков переиспользуют ответы API
+        self.context_cache = ContextCache()
         self._chat_handler = ChatHandler(
             self._api_v1.chats.list_chats,
             {
                 "filter_new": True,
             },
             self.api,
-            ChatCache()
+            SeenChats(),
+            receive_unread_on_start=receive_unread_on_start,
+            context_cache=self.context_cache,
         )
         self._order_handler = OrderHandler(
             self._api_v1.orders.last_sales,
             {
-                "top": 25
+                "top": LAST_SALES_TOP
             },
             self.api,
-            OrderCache()
+            SeenSales(),
+            context_cache=self.context_cache,
         )
 
     def _init_api(
@@ -91,16 +101,3 @@ class EventDispatcher:
         gg_globals.ggsel_api = self.api
         self._api_v1 = self.api.api_v1
         self._api_v2 = self.api.api_v2
-
-    @staticmethod
-    def _validate_credentials(api_key: str, token: str) -> None:
-        if not isinstance(api_key, str) or not api_key.strip():
-            raise ConfigurationException(
-                "Не задан API-ключ GGSel.",
-                code="MISSING_API_KEY",
-            )
-        if not isinstance(token, str) or not token.strip():
-            raise ConfigurationException(
-                "Не задан токен GGSel.",
-                code="MISSING_TOKEN",
-            )

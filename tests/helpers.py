@@ -24,6 +24,7 @@ def api_mock():
             orders=SimpleNamespace(
                 last_sales=AsyncMock(), order_info=AsyncMock(), check_unique_code=AsyncMock(),
             ),
+            products=SimpleNamespace(product_info=AsyncMock()),
         ),
         api_v2=SimpleNamespace(),
     )

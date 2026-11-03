@@ -1,15 +1,13 @@
 from asyncio import CancelledError, create_task, Queue, sleep, Task, gather
-from math import isfinite
 from typing import Callable
 
-from ggselflow.exceptions import ConfigurationException
-from ggselflow.other.tool.project.validation import to_project_exception
+from ggselflow.enums import Operation
+from ggselflow.settings import RESULT_QUEUE_SIZE, validate_delay
+from ggselflow.api.calls import log_project_error
 from ggselflow.handlers.handler import Handler
-from ggselflow.other.logger.loggers import GLogger
+from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
-
-MAX_SIZE = 50
 
 
 class EventLoop:
@@ -63,10 +61,13 @@ class EventLoop:
             Используется для передачи результатов работы обработчиков
             в последующие этапы обработки.
         """
-        self._validate_delay(delay)
+        validate_delay(delay)
         self._delay = delay
-        self._result_task_queue = Queue(maxsize=MAX_SIZE)
+        self._result_task_queue = Queue(maxsize=RESULT_QUEUE_SIZE)
         self._task_queue = events_subscribed
+        # Сильные ссылки на задачи передачи результата в очередь: event loop хранит только слабые,
+        # и ожидающая места в очереди задача могла быть собрана сборщиком мусора вместе с результатом
+        self._background_tasks: set[Task] = set()
 
     async def listen(self):
         worker_task = create_task(self.worker())
@@ -109,20 +110,22 @@ class EventLoop:
                 logger.warning("Запрос обработчика был отменён.")
                 self._restore_handler(dispatch_func, task_queue_)
             except Exception as error:
-                project_error = to_project_exception(error, operation="event_update")
-                logger.exception(
-                    f"Не удалось получить событие [{project_error.code}].",
-                    project_error,
+                log_project_error(
+                    logger,
+                    "Не удалось получить событие",
+                    error,
+                    operation=Operation.EVENT_UPDATE,
                 )
                 self._restore_handler(dispatch_func, task_queue_)
             else:
                 try:
                     dispatch_func(result, task_queue_)
                 except Exception as error:
-                    project_error = to_project_exception(error, operation="event_dispatch")
-                    logger.exception(
-                        f"Не удалось запустить обработку события [{project_error.code}].",
-                        project_error,
+                    log_project_error(
+                        logger,
+                        "Не удалось запустить обработку события",
+                        error,
+                        operation=Operation.EVENT_DISPATCH,
                     )
                     self._restore_handler(dispatch_func, task_queue_)
             finally:
@@ -162,7 +165,11 @@ class EventLoop:
             for handler_title, handler in list(self._task_queue.items()):
                 handler: Handler
 
-                logger.info(
+                if handler.is_running:
+                    # Подписка добавлена во время итерации: обработчик вернётся в реестр после неё
+                    continue
+
+                logger.debug(
                     f"Обработка события `{handler_title}` <class: {handler.__class__.__name__} | call func: update>")
 
                 self._task_queue.pop(handler_title)
@@ -183,6 +190,8 @@ class EventLoop:
         :param dispatch_func: Функция :py:meth:`Handler.dispatch` у класса, наследующегося от :py:class:`Handler`
         """
         put_task = create_task(self._put_result(task, dispatch_func))
+        self._background_tasks.add(put_task)
+        put_task.add_done_callback(self._background_tasks.discard)
         put_task.add_done_callback(self._log_background_task_error)
 
     async def _put_result(
@@ -205,23 +214,10 @@ class EventLoop:
         )
 
     @staticmethod
-    def _validate_delay(delay: float) -> None:
-        if (
-                isinstance(delay, bool)
-                or not isinstance(delay, (int, float))
-                or not isfinite(delay)
-                or delay <= 0
-        ):
-            raise ConfigurationException(
-                "Интервал опроса должен быть конечным положительным числом.",
-                code="INVALID_DELAY",
-            )
-
-    @staticmethod
     def _restore_handler(dispatch_func: Callable, task_queue_: dict) -> None:
         handler = getattr(dispatch_func, "__self__", None)
         if isinstance(handler, Handler):
-            task_queue_[handler.HANDLER_TITLE] = handler
+            handler.release(task_queue_)
 
     @staticmethod
     def _log_background_task_error(task: Task) -> None:
@@ -232,8 +228,9 @@ class EventLoop:
         except CancelledError:
             return
         if error is not None:
-            project_error = to_project_exception(error, operation="result_queue")
-            logger.exception(
-                f"Не удалось передать результат в очередь [{project_error.code}].",
-                project_error,
+            log_project_error(
+                logger,
+                "Не удалось передать результат в очередь",
+                error,
+                operation=Operation.RESULT_QUEUE,
             )

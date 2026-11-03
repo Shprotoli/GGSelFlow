@@ -12,13 +12,13 @@
 ## Имена и типы
 
 - Используйте `snake_case` для функций, методов, переменных и модулей; `PascalCase` для классов; `UPPER_SNAKE_CASE` для констант.
-- Сохраняйте предметные суффиксы: `Handler`, `Cache`, `Context`, `Data`, `Item`, `HandlerResult`.
-- Для внутренних деталей используйте префикс `_`: `_dispatch`, `_cache`, `_success_iteration`.
+- Сохраняйте предметные суффиксы: `Handler`, `Seen` (отметки просмотренных событий), `Cache` (кэш данных), `Context`, `Data`, `Item`, `HandlerResult`.
+- Для внутренних деталей используйте префикс `_`: `_dispatch`, `_seen`, `_success_iteration`.
 - Предпочитайте современную типизацию Python: `list[T]`, `dict[K, V]`, `T | None`, `TypedDict`. Не заменяйте обязательные nullable-поля Pydantic на поля с `= None`.
 - Явно указывайте типы в публичных методах, важных внутренних границах и сложных локальных значениях. Не добавляйте шумные аннотации очевидным коротким выражениям.
 
 ```python
-class ChatCache(Cache):
+class SeenChats(SeenEvents):
     def add(self, invoice_id: int, last_active: str):
         """Сохраняет маркер чата по уникальному ID заказа."""
         self._add(invoice_id, last_active)
@@ -38,7 +38,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from ggselflow.other.tool.models.compare.contains import contains
+from ggselflow.filters.contains import contains
 
 
 def _recover_after_attribute_error(
@@ -60,7 +60,7 @@ def _recover_after_attribute_error(
 
 - Публичные `update` и `dispatch` остаются синхронными адаптерами, которые создают `Task`; их корутинные реализации называются `_update` и `_dispatch`.
 - Пользовательские callback-функции запускаются через `create_task`; не заменяйте этот контракт последовательным ожиданием.
-- При работе с событиями сохраняйте прогрев кэша на первой успешной итерации и восстановление кэша только при `AttributeError`.
+- При работе с событиями сохраняйте прогрев отметок просмотренных событий на первой успешной итерации и восстановление отметок только при `AttributeError`.
 - Не добавляйте таймауты, блокировки, новые HTTP-клиенты или архитектурные слои без отдельной задачи.
 
 ## Модели и API
@@ -93,20 +93,20 @@ def _recover_after_attribute_error(
 Сообщение коммита имеет формат:
 
 ```text
-<type> {AI|FAI} [scope]: Краткое описание
+<type> [scope]: Краткое описание
 ```
 
 - `type` отражает характер изменения: обычно `add`, `upd`, `fix` или `docs`; допустимы осмысленные сочетания типов.
-- Метка ставится сразу после типа только при участии ИИ: `{AI}` — ИИ участвовал в работе, `{FAI}` — коммит полностью выполнен ИИ.
+- В сообщении коммита не упоминается ИИ: без меток `{AI}`/`{FAI}` и без строк `Co-Authored-By` с ИИ-соавтором.
 - `scope` обозначает затронутую область, например `handlers`, `models`, `logger`, `testing` или `readme`.
 - Описание краткое, в повелительном наклонении и на английском языке.
 - Один коммит охватывает одну ответственность. Разделяйте, например, изменения обработчиков, моделей, тестов, логирования и документации.
 
 ```text
-upd {AI} [handlers]: Restore chat event processing
-add {FAI} [testing]: Add regression test suite
-fix {AI} [logger]: Stabilize exception logging
-docs {FAI} [readme]: Document event behavior
+upd [handlers]: Restore chat event processing
+add [testing]: Add regression test suite
+fix [logger]: Stabilize exception logging
+docs [readme]: Document event behavior
 ```
 
 Перед коммитом проверьте `git status`, не добавляйте чужие изменения и убедитесь, что связанные тесты проходят.
