@@ -6,7 +6,7 @@ import ggselflow.globals as gg_globals
 from ggselflow.handlers import Handler, ChatHandler, OrderHandler
 from ggselflow.api.contexts import ContextCache
 from ggselflow.filters.field import Filter, combine
-from ggselflow.handlers.cache import ChatCache, OrderCache
+from ggselflow.handlers.seen_events import SeenChats, SeenSales
 from ggselflow.settings import LAST_SALES_TOP, validate_credentials
 from ggselflow.logger.loggers import GLogger
 
@@ -76,7 +76,7 @@ class EventDispatcher:
                 "filter_new": True,
             },
             self.api,
-            ChatCache(),
+            SeenChats(),
             receive_unread_on_start=receive_unread_on_start,
             context_cache=self.context_cache,
         )
@@ -86,7 +86,7 @@ class EventDispatcher:
                 "top": LAST_SALES_TOP
             },
             self.api,
-            OrderCache(),
+            SeenSales(),
             context_cache=self.context_cache,
         )
 

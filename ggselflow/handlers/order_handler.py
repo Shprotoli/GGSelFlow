@@ -5,7 +5,7 @@ from ggselflow.exceptions import ErrorCode
 from ggselflow.api.calls import parse_items
 from ggselflow.typing import EmptyList, InvoiceItem
 from ggselflow.logger.loggers import GLogger, TimeLogger
-from ggselflow.handlers.cache import OrderCache
+from ggselflow.handlers.seen_events import SeenSales
 from ggselflow.handlers.handler import Handler
 from ggselflow.models import OrderHandlerResult
 from ggselflow.models.api import InvoiceData
@@ -23,9 +23,9 @@ class OrderHandler(Handler):
             results_api: EmptyList[InvoiceData],
     ) -> None:
         """
-        Собирает новые заказы и обновляет кэш их маркеров.
+        Собирает новые заказы и обновляет отметки о просмотре.
 
-        Метод проверяет продажи по состоянию cache и добавляет новые элементы
+        Метод проверяет продажи по отметкам просмотренных продаж и добавляет новые элементы
         в переданный пустой список. Дополнительные API-запросы не выполняются.
 
         :param result:
@@ -34,7 +34,7 @@ class OrderHandler(Handler):
         :param results_api:
             Пустой список, который метод заполняет новыми продажами (уже разобранными в InvoiceData).
         """
-        cache_: OrderCache = self._cache
+        seen_: SeenSales = self._seen
         sales: list[InvoiceItem] = result.sales
         sales_data = parse_items(
             sales,
@@ -48,11 +48,11 @@ class OrderHandler(Handler):
             invoice_id = sale_data.invoice_id
             date_sale = sale_data.date
 
-            if cache_.is_changed(invoice_id, date_sale):
+            if seen_.is_changed(invoice_id, date_sale):
                 logger.info(
                     f"Обнаружен новый заказ [invoice_id: {invoice_id} | Дата: {date_sale}]")
 
-                cache_.add(invoice_id, date_sale)
+                seen_.add(invoice_id, date_sale)
 
                 results_api.append(sale_data)
 

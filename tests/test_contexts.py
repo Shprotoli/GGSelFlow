@@ -12,7 +12,7 @@ import pytest
 
 from ggselflow.api.contexts import ContextCache, ContextName, response_data
 from ggselflow.exceptions import ExternalServiceException, ValidationException
-from ggselflow.handlers.cache import ChatCache, OrderCache
+from ggselflow.handlers.seen_events import SeenChats, SeenSales
 from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
 from ggselflow.models import MessageHandlerResult, OrderHandlerResult
@@ -244,7 +244,7 @@ async def test_order_handler_binds_results_to_bot_context_cache():
     """
     api = api_mock()
     api.api_v1.products.product_info.return_value = NS(product=PRODUCT)
-    handler = OrderHandler(AsyncMock(), {}, api, OrderCache(), context_cache=ContextCache())
+    handler = OrderHandler(AsyncMock(), {}, api, SeenSales(), context_cache=ContextCache())
     products = []
 
     async def callback(result):
@@ -354,7 +354,7 @@ async def test_chat_history_of_later_message_contains_that_message():
 
     api.api_v1.chats.list_messages.side_effect = list_messages
     clock = Clock()
-    handler = ChatHandler(AsyncMock(), {}, api, ChatCache(), context_cache=ContextCache(clock=clock))
+    handler = ChatHandler(AsyncMock(), {}, api, SeenChats(), context_cache=ContextCache(clock=clock))
     histories = []
 
     async def callback(result):
@@ -403,7 +403,7 @@ async def test_events_of_one_iteration_share_context_requests():
     api.api_v1.chats.list_messages.side_effect = list_messages
     api.api_v1.orders.order_info.side_effect = lambda invoice_id: NS(content={"content_id": invoice_id})
     api.api_v1.products.product_info.return_value = NS(product=PRODUCT)
-    handler = ChatHandler(AsyncMock(), {}, api, ChatCache(), context_cache=ContextCache())
+    handler = ChatHandler(AsyncMock(), {}, api, SeenChats(), context_cache=ContextCache())
     seen = []
 
     async def callback(result):

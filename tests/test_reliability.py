@@ -23,7 +23,7 @@ from ggselflow.exceptions import (
     ResponseValidationException,
     ValidationException,
 )
-from ggselflow.handlers.cache import ChatCache, OrderCache
+from ggselflow.handlers.seen_events import SeenChats, SeenSales
 from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
 from ggselflow.models import MessageHandlerResult, OrderHandlerResult
@@ -171,7 +171,7 @@ async def test_worker_recovers_handler_after_transport_failure():
         AsyncMock(side_effect=httpx.ConnectError("offline")),
         {},
         api_mock(),
-        OrderCache(),
+        SeenSales(),
     )
     registry = {}
     loop = EventLoop(0.01, registry)
@@ -189,22 +189,22 @@ async def test_worker_recovers_handler_after_transport_failure():
 async def test_order_handler_restores_cache_for_invalid_sales_collection():
     """
     Что тестирует:
-        Откат OrderCache при ответе с sales не в виде списка.
+        Откат SeenSales при ответе с sales не в виде списка.
     Порядок действий:
-        Создаёт резервную копию кэша, меняет значение и передаёт sales=None.
+        Создаёт резервную копию отметок, меняет значение и передаёт sales=None.
     Ожидаемый результат:
         Кэш возвращается к резервной копии без выброса низкоуровневой ошибки.
     Что предотвращает:
         Пропуск или дублирование заказов после некорректного ответа GGSel.
     """
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
-    handler._cache.add(1, "saved")
-    handler._cache.backup_state()
-    handler._cache.add(1, "changed")
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
+    handler._seen.add(1, "saved")
+    handler._seen.backup_state()
+    handler._seen.add(1, "changed")
 
     await handler._dispatch_safely(NS(sales=None))
 
-    assert handler._cache.get(1) == "saved"
+    assert handler._seen.get(1) == "saved"
 
 
 @async_test
@@ -225,7 +225,7 @@ async def test_chat_handler_keeps_message_responses_matched_to_their_chat():
     api.api_v1.chats.list_messages.side_effect = (
         lambda id_i, newer: NS(messages=[message(id_i, texts[id_i])])
     )
-    handler = ChatHandler(AsyncMock(), {}, api, ChatCache())
+    handler = ChatHandler(AsyncMock(), {}, api, SeenChats())
     delivered = []
 
     async def callback(result):
@@ -242,7 +242,7 @@ async def test_chat_handler_keeps_message_responses_matched_to_their_chat():
 def test_handlers_keep_empty_markers_as_cached_values():
     """
     Что тестирует:
-        Различение отсутствующего ключа кэша и пустого маркера продажи.
+        Различение отсутствующего ключа отметок и пустого маркера продажи.
     Порядок действий:
         Дважды передаёт одну продажу с пустой строкой даты.
     Ожидаемый результат:
@@ -250,7 +250,7 @@ def test_handlers_keep_empty_markers_as_cached_values():
     Что предотвращает:
         Бесконечную повторную доставку при допустимом пустом маркере внешней системы.
     """
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
     first, repeated = [], []
 
     handler._collect_new_sales(NS(sales=[invoice(date="")]), first)
@@ -274,7 +274,7 @@ async def test_callback_failure_is_logged_without_stopping_other_work(monkeypatc
     """
     logger = Mock()
     monkeypatch.setattr(handler_module, "logger", logger)
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
 
     async def broken_callback(context):
         raise RuntimeError("broken callback")
@@ -457,7 +457,7 @@ async def test_event_loop_cleans_up_listen_and_handles_cancelled_or_broken_work(
     monkeypatch.setattr(event_loop_module, "logger", logger)
     registry = {}
     loop = EventLoop(0.01, registry)
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
     worker = asyncio.create_task(loop.worker())
     cancelled = asyncio.create_task(asyncio.sleep(1))
     cancelled.cancel()
@@ -526,7 +526,7 @@ def test_handlers_reject_invalid_records_and_chat_response_shapes(monkeypatch):
     Порядок действий:
         Передаёт handlers повреждённый элемент, ChatHandler — items не списком.
     Ожидаемый результат:
-        Неверный элемент и структурные ошибки становятся ResponseValidationException без изменения кэша.
+        Неверный элемент и структурные ошибки становятся ResponseValidationException без изменения отметок.
     Что предотвращает:
         Падение всего цикла из-за одной повреждённой продажи или чата.
     """
@@ -534,8 +534,8 @@ def test_handlers_reject_invalid_records_and_chat_response_shapes(monkeypatch):
     order_logger = Mock()
     monkeypatch.setattr("ggselflow.handlers.chat_handler.logger", chat_logger)
     monkeypatch.setattr("ggselflow.handlers.order_handler.logger", order_logger)
-    chat_handler = ChatHandler(AsyncMock(), {}, api_mock(), ChatCache())
-    order_handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    chat_handler = ChatHandler(AsyncMock(), {}, api_mock(), SeenChats())
+    order_handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
 
     collected = []
     with pytest.raises(ResponseValidationException):
@@ -555,13 +555,13 @@ async def test_handler_validation_and_safe_wrapper_paths(monkeypatch):
     Порядок действий:
         Регистрирует неверные значения, фильтр с исключением, синхронный callback и аварийный _dispatch.
     Ожидаемый результат:
-        Возникают ValidationException либо ошибка только логируется с восстановлением кэша.
+        Возникают ValidationException либо ошибка только логируется с восстановлением отметок.
     Что предотвращает:
-        Необработанные ошибки фоновых callback и повреждённый кэш после сбоя dispatch.
+        Необработанные ошибки фоновых callback и повреждённые отметки после сбоя dispatch.
     """
     logger = Mock()
     monkeypatch.setattr(handler_module, "logger", logger)
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
 
     with pytest.raises(ValidationException):
         handler.register(None, {})
@@ -574,13 +574,13 @@ async def test_handler_validation_and_safe_wrapper_paths(monkeypatch):
     handler._notify([broken_context])
     await handler._run_callback(lambda context: None, broken_context)
 
-    handler._cache.add(1, "saved")
-    handler._cache.backup_state()
-    handler._cache.add(1, "changed")
+    handler._seen.add(1, "saved")
+    handler._seen.backup_state()
+    handler._seen.add(1, "changed")
     handler._dispatch = AsyncMock(side_effect=RuntimeError("broken dispatch"))
     await handler._dispatch_safely(NS())
 
-    assert handler._cache.get(1) == "saved"
+    assert handler._seen.get(1) == "saved"
     assert logger.exception.call_count == 3
 
 
@@ -594,9 +594,9 @@ async def test_handler_propagates_cancellation_without_losing_its_contract():
     Ожидаемый результат:
         Каждая операция завершается CancelledError, не преобразуясь в ошибку данных.
     Что предотвращает:
-        Неправильное восстановление кэша и ложные ошибки при штатной остановке приложения.
+        Неправильное восстановление отметок и ложные ошибки при штатной остановке приложения.
     """
-    handler = OrderHandler(AsyncMock(), {}, api_mock(), OrderCache())
+    handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
     blocker = asyncio.Event()
 
     async def wait_forever(*args, **kwargs):

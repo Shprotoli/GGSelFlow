@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from ggselflow.enums import EventType, Operation
 from ggselflow.api.contexts import ContextCache
 from ggselflow.filters.field import Filter, as_filter, combine
-from ggselflow.handlers.cache import Cache
+from ggselflow.handlers.seen_events import SeenEvents
 from ggselflow.api.calls import call_ggsel_api, log_project_error, to_project_exception
 from ggselflow.exceptions import (
     ErrorCode,
@@ -25,7 +25,7 @@ logger = GLogger(__name__)
 
 R = TypeVar("R")
 
-# Ошибки разбора ответа и API, после которых итерация откатывает кэш и опрос продолжается
+# Ошибки разбора ответа и API, после которых итерация откатывает отметки и опрос продолжается
 RECOVERABLE_ERRORS = (ProjectException, AttributeError, KeyError, TypeError, ValueError, ValidationError)
 
 
@@ -39,7 +39,7 @@ class Handler(ABC):
             func_api: Callable,
             args_api_func: dict,
             api_master: GgselApiMaster,
-            cache: Cache,
+            seen: SeenEvents,
             context_cache: ContextCache | None = None,
     ):
         self._func_api = func_api
@@ -50,7 +50,7 @@ class Handler(ABC):
 
         self.api = api_master
 
-        self._cache = cache
+        self._seen = seen
         # Логгер модуля конкретного обработчика: от его имени пишутся ошибки разбора ответа итерации
         self._logger = GLogger(type(self).__module__)
         # Общий кэш ленивых контекстов результатов (order_ctx, product_ctx, ...) этого Bot
@@ -156,11 +156,11 @@ class Handler(ABC):
         return bool(self._success_iteration)
 
     def _finish_iteration(self, increment: int = 1):
-        """Фиксирует успешную итерацию и сохраняет изменённое состояние кэша."""
+        """Фиксирует успешную итерацию и сохраняет изменённое состояние отметок."""
         self._success_iteration += increment
 
-        if not self._cache.state_and_backup_equals():
-            self._cache.backup_state()
+        if not self._seen.state_and_backup_equals():
+            self._seen.backup_state()
 
     def _recover_after_attribute_error(
             self,
@@ -178,14 +178,14 @@ class Handler(ABC):
             error: ProjectException,
             logger_instance: GLogger,
     ):
-        """Логирует безопасную диагностическую информацию и восстанавливает кэш."""
+        """Логирует безопасную диагностическую информацию и восстанавливает отметки."""
         log_project_error(
             logger_instance,
             "Не удалось обработать событие",
             error,
             operation=self.HANDLER_TITLE,
         )
-        self._cache.recover()
+        self._seen.recover()
 
     async def _update(self):
         try:
@@ -204,16 +204,16 @@ class Handler(ABC):
         Выполняет итерацию `_dispatch` и фиксирует её исход.
 
         - Успех: :py:meth:`_finish_iteration` с приращением, которое вернул `_dispatch`.
-        - Ошибка: лог с кодом и восстановление кэша; опрос продолжается.
-        - Отмена: восстановление кэша и проброс ``CancelledError``.
+        - Ошибка: лог с кодом и восстановление отметок; опрос продолжается.
+        - Отмена: восстановление отметок и проброс ``CancelledError``.
         """
         # Снимок событий уже получен: контексты, загрузка которых начнётся дальше, не старше событий
         self._detected_at = None if self._context_cache is None else self._context_cache.now()
         try:
             increment = await self._dispatch(result)
         except CancelledError:
-            # Незавершённая итерация не должна оставить кэш с маркерами необработанных событий
-            self._cache.recover()
+            # Незавершённая итерация не должна оставить отметки с маркерами необработанных событий
+            self._seen.recover()
             raise
         except RECOVERABLE_ERRORS as error:
             self._recover_after_error(

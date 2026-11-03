@@ -1,14 +1,22 @@
+"""
+Отметки уже обработанных событий: какие чаты и продажи бот видел на прошлых итерациях опроса.
+
+Это не кэш данных: отметки нельзя сбросить без последствий, иначе бот заново доставит старые
+сообщения и продажи. Ответы API для ленивых контекстов хранит :py:class:`ggselflow.api.contexts.ContextCache`.
+"""
 from typing import Any, Hashable, Collection
 
 from ggselflow.logger.loggers import GLogger
 
 logger = GLogger(__name__)
 
-# Сколько маркеров продаж хранит OrderCache; окно last_sales намного меньше
+# Сколько маркеров продаж хранит SeenSales; окно last_sales намного меньше
 MAX_TRACKED_SALES = 10_000
 
 
-class Cache:
+class SeenEvents:
+    """Маркеры просмотренных событий с резервной копией последней успешной итерации."""
+
     def __init__(self):
         self._state = {}
         self._state_backup = {}
@@ -89,13 +97,15 @@ class Cache:
         Сохраняет текущее состояние как точку восстановления для :py:meth:`recover`.
         """
         self._state_backup = self._state.copy()
-        logger.debug(f"Резервная копия кэша обновлена [ключей: {len(self._state_backup)}]")
+        logger.debug(f"Резервная копия отметок обновлена [ключей: {len(self._state_backup)}]")
 
     def _add(self, key: Hashable, value: Any):
         self._state[key] = value
 
 
-class ChatCache(Cache):
+class SeenChats(SeenEvents):
+    """Отметки чатов: уникальный ID заказа -> `last_message` из снимка `list_chats`."""
+
     def add(self, invoice_id: int, last_active: str):
         """Сохраняет маркер чата по уникальному ID заказа."""
         self._add(invoice_id, last_active)
@@ -103,7 +113,7 @@ class ChatCache(Cache):
     def sync_state(self, last_events_keys: set[int]):
         """
         Удаляет из :py:attr:`Handler._state` ключи, которые больше не являются
-        актуальными и не должны храниться в кеше.
+        актуальными и не должны храниться в отметках.
 
         :param last_events_keys: Последние актуальные ключи событий.
 
@@ -133,7 +143,7 @@ class ChatCache(Cache):
 
 
         Аргумент `last_events_keys` представляет последнее актуальное состояние,
-        а :py:attr:`Handler._state` содержит состояние кеша.
+        а :py:attr:`Handler._state` содержит состояние отметок.
         Поэтому ключи, отсутствующие в `last_events_keys`, считаются устаревшими и удаляются.
         """
         legacy_state_keys = set(self._state.keys()) - last_events_keys
@@ -141,7 +151,9 @@ class ChatCache(Cache):
             self.delete_keys(legacy_state_keys)
 
 
-class OrderCache(Cache):
+class SeenSales(SeenEvents):
+    """Отметки продаж: ID заказа -> дата продажи из `last_sales`."""
+
     def __init__(self, max_size: int = MAX_TRACKED_SALES):
         super().__init__()
         self._max_size = max_size

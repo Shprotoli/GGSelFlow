@@ -11,7 +11,7 @@ from ggselflow.api.contexts import ContextCache
 from ggselflow.api.calls import call_ggsel_api, parse_items
 from ggselflow.typing import EmptySet, EmptyList, ChatItem
 from ggselflow.handlers.handler import Handler
-from ggselflow.handlers.cache import Cache, ChatCache
+from ggselflow.handlers.seen_events import SeenEvents, SeenChats
 from ggselflow.logger.loggers import GLogger, TimeLogger
 from ggselflow.models import MessageHandlerResult
 from ggselflow.models.api import ChatData, MessageData
@@ -31,7 +31,7 @@ class ChatHandler(Handler):
             func_api: Callable,
             args_api_func: dict,
             api_master: Any,
-            cache: Cache,
+            seen: SeenEvents,
             receive_unread_on_start: bool = False,
             context_cache: ContextCache | None = None,
     ):
@@ -42,7 +42,7 @@ class ChatHandler(Handler):
             ``True`` — на первой итерации доставляются все непрочитанные сообщения, чтобы проверить
             бизнес-логику на уже существующих чатах.
         """
-        super().__init__(func_api, args_api_func, api_master, cache, context_cache)
+        super().__init__(func_api, args_api_func, api_master, seen, context_cache)
 
         self._receive_unread_on_start = receive_unread_on_start
         # ID последнего доставленного (или пропущенного при старте) сообщения по ID заказа.
@@ -85,8 +85,8 @@ class ChatHandler(Handler):
         """
         Подготавливает API-запросы для получения полной информации о новых сообщениях.
 
-        Метод проверяет чаты по состоянию cache, определяет новые сообщения,
-        обновляет cache и формирует корутины запросов к GGSel API.
+        Метод проверяет чаты по отметкам просмотренных чатов, определяет новые сообщения,
+        обновляет отметки и формирует корутины запросов к GGSel API.
 
         :param result:
             Ответ от GGSel API в формате объекта, который хранит информацию о непрочитанных чатах
@@ -104,7 +104,7 @@ class ChatHandler(Handler):
             - messages_tasks — запросы на получение новых сообщений;
             - chats_info — данные чатов, соответствующие этим запросам.
         """
-        cache_: ChatCache = self._cache
+        seen_: SeenChats = self._seen
         chats: list[ChatItem] = result.items
         # Весь снимок разбирается до создания запросов: повреждённый чат не оставит брошенных корутин
         chats_data = parse_items(
@@ -124,11 +124,11 @@ class ChatHandler(Handler):
 
             last_events.add(invoice_id)
 
-            if cache_.is_changed(invoice_id, last_active):
+            if seen_.is_changed(invoice_id, last_active):
                 logger.info(
                     f"Обнаружено новое сообщение [ID заказа: {invoice_id}], делаем запросы для получения данных")
 
-                cache_.add(invoice_id, last_active)
+                seen_.add(invoice_id, last_active)
                 new_events.append(invoice_id)
 
                 chats_info.append(chat_data)
@@ -219,12 +219,12 @@ class ChatHandler(Handler):
         return True
 
     async def _dispatch(self, result: ApiResult) -> int:
-        cache_: ChatCache = self._cache
+        seen_: SeenChats = self._seen
 
         with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
             last_events_invoice_ids = set()
             new_events_invoice_ids = []
-            state_before = cache_.snapshot()
+            state_before = seen_.snapshot()
 
             # Внутри функции меняется `last_events_invoice_ids` и `new_events_invoice_ids`!!!
             chats_info, messages_tasks = self._prepare_new_chat_requests(
@@ -247,9 +247,9 @@ class ChatHandler(Handler):
 
             # Маркер чата откатывается к прежнему значению, чтобы следующий опрос запросил его снова
             for invoice_id in retry_invoice_ids:
-                cache_.rollback_key(invoice_id, state_before)
+                seen_.rollback_key(invoice_id, state_before)
 
-            cache_.sync_state(last_events_invoice_ids)
+            seen_.sync_state(last_events_invoice_ids)
 
         # Итерация с чатами для повторного запроса не считается успешным прогревом
         return 0 if retry_invoice_ids else 1

@@ -15,7 +15,7 @@ import ggselflow.bot as bot_module
 import ggselflow.event_dispatcher as dispatcher_module
 from ggselflow import Bot
 from ggselflow.event_loop import EventLoop
-from ggselflow.handlers.cache import OrderCache
+from ggselflow.handlers.seen_events import SeenSales
 from ggselflow.handlers.order_handler import OrderHandler
 from tests.helpers import async_test, chat, invoice, message, snapshots, spin_until
 
@@ -108,7 +108,7 @@ async def test_handler_is_not_polled_again_while_its_request_is_pending(api):
     Ожидаемый результат:
         Пока запрос не завершён, API вызван ровно один раз; после завершения опрос продолжается.
     Что предотвращает:
-        Лавину параллельных запросов при медленном API и гонки за общий кэш обработчика,
+        Лавину параллельных запросов при медленном API и гонки за общие отметки обработчика,
         из-за которых одно событие может быть доставлено дважды.
     """
     release = asyncio.Event()
@@ -118,7 +118,7 @@ async def test_handler_is_not_polled_again_while_its_request_is_pending(api):
         return NS(sales=[])
 
     func_api = AsyncMock(side_effect=slow_sales)
-    handler = OrderHandler(func_api, {}, api, OrderCache())
+    handler = OrderHandler(func_api, {}, api, SeenSales())
     loop = EventLoop(0.001, {handler.HANDLER_TITLE: handler})
     listening = asyncio.create_task(loop.listen())
     try:
@@ -151,7 +151,7 @@ async def test_slow_callback_does_not_block_polling_or_repeat_delivery(api):
         NS(sales=[]),
         NS(sales=[invoice(1)]),
     ))
-    handler = OrderHandler(func_api, {}, api, OrderCache())
+    handler = OrderHandler(func_api, {}, api, SeenSales())
     started = []
     never = asyncio.Event()
 
@@ -217,7 +217,7 @@ async def test_subscription_added_during_iteration_does_not_start_second_poll(ap
     Ожидаемый результат:
         Пока итерация не завершена, второй запрос не отправляется; после ответа опрос продолжается.
     Что предотвращает:
-        Параллельный опрос одного handler и гонку изменений его кэша.
+        Параллельный опрос одного handler и гонку изменений его отметок.
     """
     release = asyncio.Event()
 
@@ -226,7 +226,7 @@ async def test_subscription_added_during_iteration_does_not_start_second_poll(ap
         return NS(sales=[])
 
     api.api_v1.orders.last_sales.side_effect = slow_sales
-    handler = OrderHandler(api.api_v1.orders.last_sales, {"top": 25}, api, OrderCache())
+    handler = OrderHandler(api.api_v1.orders.last_sales, {"top": 25}, api, SeenSales())
     registry = {handler.HANDLER_TITLE: handler}
     loop = EventLoop(0.001, registry)
     listen = asyncio.create_task(loop.listen())
@@ -256,7 +256,7 @@ async def test_callback_tasks_are_referenced_until_finished(api):
     Что предотвращает:
         Сборку незавершённой задачи сборщиком мусора: event loop хранит лишь слабые ссылки.
     """
-    handler = OrderHandler(api.api_v1.orders.last_sales, {}, api, OrderCache())
+    handler = OrderHandler(api.api_v1.orders.last_sales, {}, api, SeenSales())
     started, release = asyncio.Event(), asyncio.Event()
 
     async def callback(_):
@@ -303,50 +303,50 @@ async def test_result_queue_tasks_are_referenced_until_finished():
 
 
 @async_test
-async def test_cancelled_dispatch_restores_cache(api):
+async def test_cancelled_dispatch_restores_seen_events(api):
     """
     Что тестирует:
-        Откат кэша при отмене незавершённого dispatch (REVIEW #05).
+        Откат отметок при отмене незавершённого dispatch (REVIEW #05).
     Порядок действий:
         Прогревает OrderHandler, затем отменяет dispatch, который успел записать маркер новой продажи.
     Ожидаемый результат:
-        CancelledError распространяется, кэш возвращается к состоянию последней успешной итерации.
+        CancelledError распространяется, отметки возвращаются к состоянию последней успешной итерации.
     Что предотвращает:
-        Потерю события: маркер необработанной продажи остался бы в кэше и подавил бы её навсегда.
+        Потерю события: маркер необработанной продажи остался бы в отметках и подавил бы её навсегда.
     """
-    handler = OrderHandler(api.api_v1.orders.last_sales, {}, api, OrderCache())
+    handler = OrderHandler(api.api_v1.orders.last_sales, {}, api, SeenSales())
     await handler._dispatch_safely(NS(sales=[invoice(1)]))
     blocked = asyncio.Event()
 
     async def blocking_dispatch(result):
-        handler._cache.add(2, "new")
+        handler._seen.add(2, "new")
         await blocked.wait()
 
     handler._dispatch = blocking_dispatch
     task = asyncio.create_task(handler._dispatch_safely(NS(sales=[])))
-    await spin_until(lambda: handler._cache.has_key(2))
+    await spin_until(lambda: handler._seen.has_key(2))
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert handler._cache._state == {1: "first"}
+    assert handler._seen._state == {1: "first"}
 
 
 def test_order_cache_evicts_oldest_sales_over_limit():
     """
     Что тестирует:
-        Ограничение размера OrderCache (REVIEW #20).
+        Ограничение размера SeenSales (REVIEW #20).
     Порядок действий:
-        Добавляет в кэш с лимитом 2 три продажи, повторно обновляя первую.
+        Добавляет в отметки с лимитом 2 три продажи, повторно обновляя первую.
     Ожидаемый результат:
         Вытесняется давно не обновлявшаяся продажа, свежие маркеры сохраняются.
     Что предотвращает:
         Неограниченный рост памяти долго работающего бота.
     """
-    cache = OrderCache(max_size=2)
-    cache.add(1, "a")
-    cache.add(2, "b")
-    cache.add(1, "a")
-    cache.add(3, "c")
+    seen = SeenSales(max_size=2)
+    seen.add(1, "a")
+    seen.add(2, "b")
+    seen.add(1, "a")
+    seen.add(3, "c")
 
-    assert cache._state == {1: "a", 3: "c"}
+    assert seen._state == {1: "a", 3: "c"}

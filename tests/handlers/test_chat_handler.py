@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-from ggselflow.handlers.cache import ChatCache
+from ggselflow.handlers.seen_events import SeenChats
 from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.models.api import ChatData
 from tests.helpers import async_test, chat, message
@@ -15,18 +15,18 @@ from tests.helpers import async_test, chat, message
 
 @pytest.fixture
 def handler(api):
-    return ChatHandler(AsyncMock(), {}, api, ChatCache())
+    return ChatHandler(AsyncMock(), {}, api, SeenChats())
 
 
 @async_test
-async def test_prepare_new_chat_requests_builds_requests_and_invoice_id_cache(handler, api):
+async def test_prepare_new_chat_requests_builds_requests_and_marks_seen_chats(handler, api):
     """
     Что тестирует:
-        Поиск нового чата, создание запроса сообщений и кэширование его маркера по ID заказа.
+        Поиск нового чата, создание запроса сообщений и запоминание его маркера по ID заказа.
     Порядок действий:
         Передаёт один новый чат, ожидает созданную корутину, затем повторяет тот же снимок.
     Ожидаемый результат:
-        Первый вызов заполняет списки и кэш, второй не создаёт повторный запрос.
+        Первый вызов заполняет списки и отметки, второй не создаёт повторный запрос.
     Что предотвращает:
         Повторную доставку неизменённого чата и неверные параметры list_messages.
     """
@@ -42,7 +42,7 @@ async def test_prepare_new_chat_requests_builds_requests_and_invoice_id_cache(ha
     assert chats == [ChatData.model_validate(chat())]
     assert active_invoice_ids == {1}
     assert new_invoice_ids == [1]
-    assert handler._cache.get(1) == "first"
+    assert handler._seen.get(1) == "first"
 
     await asyncio.gather(*requests)
     api.api_v1.chats.list_messages.assert_awaited_once_with(id_i=1, newer=True)
@@ -54,11 +54,11 @@ async def test_prepare_new_chat_requests_builds_requests_and_invoice_id_cache(ha
 async def test_prepare_new_chat_requests_separates_orders_with_same_email(handler, api):
     """
     Что тестирует:
-        Независимое кэширование чатов двух заказов одного покупателя по ID заказа.
+        Независимые отметки чатов двух заказов одного покупателя по ID заказа.
     Порядок действий:
         Последовательно передаёт два чата с одинаковой почтой, но разными id_i.
     Ожидаемый результат:
-        Для каждого заказа создаётся собственный запрос и собственный ключ в кэше.
+        Для каждого заказа создаётся собственный запрос и собственный ключ в отметках.
     Что предотвращает:
         Пропуск сообщений второго заказа из-за совпадающего email покупателя.
     """
@@ -76,8 +76,8 @@ async def test_prepare_new_chat_requests_separates_orders_with_same_email(handle
 
     assert first_chats == [ChatData.model_validate(chat(id_i=1))]
     assert second_chats == [ChatData.model_validate(chat(id_i=2))]
-    assert handler._cache.get(1) == "first"
-    assert handler._cache.get(2) == "first"
+    assert handler._seen.get(1) == "first"
+    assert handler._seen.get(2) == "first"
 
     await asyncio.gather(*first_requests, *second_requests)
     assert api.api_v1.chats.list_messages.await_args_list[0].kwargs == {
@@ -120,7 +120,7 @@ def test_build_message_contexts_marks_broken_response_for_retry(handler):
     Ожидаемый результат:
         Контексты не создаются, возвращается None — чат нужно запросить повторно.
     Что предотвращает:
-        Фиксацию в кэше чата, сообщения которого не удалось разобрать.
+        Фиксацию в отметках чата, сообщения которого не удалось разобрать.
     """
     assert handler._build_message_contexts(ChatData.model_validate(chat()), NS()) is None
     assert handler._build_message_contexts(
@@ -130,14 +130,14 @@ def test_build_message_contexts_marks_broken_response_for_retry(handler):
 
 
 @async_test
-async def test_dispatch_warms_up_notifies_changed_chat_and_syncs_cache(handler, api):
+async def test_dispatch_warms_up_notifies_changed_chat_and_syncs_seen_chats(handler, api):
     """
     Что тестирует:
         Полный lifecycle ChatHandler: прогрев, уведомление о новом маркере и очистку исчезнувшего чата.
     Порядок действий:
         Регистрирует callback, обрабатывает начальный снимок, изменённый last_message и пустой снимок.
     Ожидаемый результат:
-        Начальный снимок не уведомляет, изменённый уведомляет, пустой удаляет ID заказа из кэша.
+        Начальный снимок не уведомляет, изменённый уведомляет, пустой удаляет ID заказа из отметок.
     Что предотвращает:
         Уведомления о старых событиях, потерю новых сообщений и накопление устаревших ключей.
     """
@@ -157,7 +157,7 @@ async def test_dispatch_warms_up_notifies_changed_chat_and_syncs_cache(handler, 
     assert callback.await_args.args[0].message == "hello"
 
     await handler._dispatch_safely(NS(items=[]))
-    assert handler._cache.get(1) is None
+    assert handler._seen.get(1) is None
 
 
 @async_test
@@ -168,14 +168,14 @@ async def test_dispatch_removes_failed_chat_from_cache_for_retry(handler, api):
     Порядок действий:
         Сначала возвращает ответ без messages, затем корректный ответ для того же чата.
     Ожидаемый результат:
-        ID заказа удаляется из кэша после сбоя, прогрев не завершается и запрос повторяется.
+        ID заказа удаляется из отметок после сбоя, прогрев не завершается и запрос повторяется.
     Что предотвращает:
         Вечную потерю сообщений после временно повреждённого ответа API.
     """
     api.api_v1.chats.list_messages.return_value = NS()
     await handler._dispatch_safely(NS(items=[chat()]))
 
-    assert handler._cache.get(1) is None
+    assert handler._seen.get(1) is None
     assert not handler.is_warmed_up
 
     api.api_v1.chats.list_messages.return_value = NS(messages=[message()])
@@ -187,21 +187,21 @@ async def test_dispatch_removes_failed_chat_from_cache_for_retry(handler, api):
 async def test_dispatch_recovers_backup_on_invalid_chat_snapshot(handler):
     """
     Что тестирует:
-        Восстановление ChatCache при AttributeError до обработки снимка.
+        Восстановление SeenChats при AttributeError до обработки снимка.
     Порядок действий:
-        Создаёт резервную копию кэша и передаёт объект без поля items.
+        Создаёт резервную копию отметок и передаёт объект без поля items.
     Ожидаемый результат:
         Состояние остаётся равным резервной копии.
     Что предотвращает:
         Потерю дедупликации чатов после неполного ответа list_chats.
     """
-    handler._cache.add(1, "saved")
-    handler._cache.backup_state()
-    handler._cache.add(1, "changed")
+    handler._seen.add(1, "saved")
+    handler._seen.backup_state()
+    handler._seen.add(1, "changed")
 
     await handler._dispatch_safely(NS())
 
-    assert handler._cache.get(1) == "saved"
+    assert handler._seen.get(1) == "saved"
 
 
 @async_test
@@ -229,13 +229,13 @@ async def test_message_request_failure_rolls_back_marker_and_delivers_on_next_po
     Что тестирует:
         Откат маркера чата при сетевой ошибке list_messages после прогрева.
     Порядок действий:
-        Прогревает кэш, затем для изменившегося чата list_messages падает с ConnectError;
+        Прогревает отметки, затем для изменившегося чата list_messages падает с ConnectError;
         после этого тот же снимок приходит ещё два раза с рабочим API.
     Ожидаемый результат:
-        Во время сбоя callback не вызывается и кэш возвращается к прежнему last_message;
+        Во время сбоя callback не вызывается и отметки возвращаются к прежнему last_message;
         на следующем опросе сообщение доставляется ровно один раз, на третьем — не повторяется.
     Что предотвращает:
-        Вечную потерю сообщения покупателя: если маркер «new» остался бы в кэше после сбоя,
+        Вечную потерю сообщения покупателя: если маркер «new» остался бы в отметках после сбоя,
         следующий опрос посчитал бы чат уже обработанным.
     """
     callback = AsyncMock()
@@ -251,7 +251,7 @@ async def test_message_request_failure_rolls_back_marker_and_delivers_on_next_po
     await handler._dispatch_safely(NS(items=[chat(last_message="new")]))
     await asyncio.sleep(0)
     callback.assert_not_awaited()
-    assert handler._cache.get(1) == "old"
+    assert handler._seen.get(1) == "old"
 
     await handler._dispatch_safely(NS(items=[chat(last_message="new")]))
     await handler._dispatch_safely(NS(items=[chat(last_message="new")]))
@@ -278,15 +278,15 @@ def release_dropped_requests(logger: Mock) -> None:
 async def test_invalid_chat_in_snapshot_rolls_back_new_markers_of_valid_chats(handler, api, monkeypatch):
     """
     Что тестирует:
-        Целостный откат ChatCache, когда повреждён один из элементов снимка list_chats.
+        Целостный откат SeenChats, когда повреждён один из элементов снимка list_chats.
     Порядок действий:
-        Прогревает кэш чатом 1, затем передаёт снимок с новым чатом 2 и повреждённым элементом,
+        Прогревает отметки чатом 1, затем передаёт снимок с новым чатом 2 и повреждённым элементом,
         после чего — корректный снимок с чатами 1 и 2.
     Ожидаемый результат:
-        Повреждённая итерация не уведомляет и не меняет кэш (чат 1 не удаляется через sync_state,
+        Повреждённая итерация не уведомляет и не меняет отметки (чат 1 не удаляется через sync_state,
         маркер чата 2 не сохраняется); следующий корректный опрос доставляет только чат 2 и один раз.
     Что предотвращает:
-        Потерю сообщения чата 2: его маркер записывается в кэш до обнаружения повреждённого
+        Потерю сообщения чата 2: его маркер записывается в отметки до обнаружения повреждённого
         элемента, и без полного recover сообщение больше никогда не было бы доставлено.
     """
     callback = AsyncMock()
@@ -300,7 +300,7 @@ async def test_invalid_chat_in_snapshot_rolls_back_new_markers_of_valid_chats(ha
     release_dropped_requests(logger)
     await asyncio.sleep(0)
     callback.assert_not_awaited()
-    assert handler._cache._state == {1: "first"}
+    assert handler._seen._state == {1: "first"}
 
     await handler._dispatch_safely(NS(items=[chat(1), chat(2)]))
     await asyncio.sleep(0)
@@ -401,7 +401,7 @@ async def test_debug_mode_delivers_unread_messages_on_start_once(api):
         Невозможность проверить бизнес-логику на существующих непрочитанных сообщениях
         и повторную доставку в режиме отладки.
     """
-    handler = ChatHandler(AsyncMock(), {}, api, ChatCache(), receive_unread_on_start=True)
+    handler = ChatHandler(AsyncMock(), {}, api, SeenChats(), receive_unread_on_start=True)
     callback = AsyncMock()
     handler.register(callback, {})
     api.api_v1.chats.list_messages.return_value = NS(messages=[message(1, "a"), message(2, "b")])
@@ -441,7 +441,7 @@ async def test_failed_chat_does_not_discard_messages_of_other_chats(handler, api
     await handler._dispatch_safely(NS(items=[chat(1), chat(2)]))
     await asyncio.sleep(0)
     assert [call.args[0].message for call in callback.await_args_list] == ["chat 2"]
-    assert handler._cache.get(1) is None and handler._cache.get(2) == "first"
+    assert handler._seen.get(1) is None and handler._seen.get(2) == "first"
 
     await handler._dispatch_safely(NS(items=[chat(1), chat(2)]))
     await asyncio.sleep(0)
