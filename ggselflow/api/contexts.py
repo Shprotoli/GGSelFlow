@@ -22,7 +22,7 @@ from ggselflow.enums import Operation
 M = TypeVar("M")
 
 # Сколько записей одного контекста хранит общий кэш Bot по умолчанию
-CONTEXT_CACHE_SIZE = 1024
+CONTEXT_CACHE_SIZE = 256
 # `Context.ttl`: запись не устаревает по времени и вытесняется только при переполнении
 NEVER_EXPIRES = None
 
