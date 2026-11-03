@@ -34,7 +34,15 @@ class DateCondition:
         expected: str | date | datetime,
         fmt: str = DEFAULT_DATE_FORMAT,
     ):
-        self.expected = self._parse(expected, fmt)
+        try:
+            self.expected = self._parse(expected, fmt)
+        except ValueError as error:
+            # Ошибка условия видна при объявлении подписки, а не как несовпадение на каждом событии
+            raise ValidationException(
+                f"Дата условия не соответствует формату {fmt!r} и ISO 8601.",
+                code=ErrorCode.INVALID_DATE_CONDITION,
+                cause=error,
+            ) from error
         self.fmt = fmt
 
     def _parse(

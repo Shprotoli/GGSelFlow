@@ -2,6 +2,8 @@
 Ленивые контексты результатов событий и общий кэш контекстов Bot (ggselflow/api/contexts.py).
 """
 import asyncio
+import gc
+import warnings
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
@@ -9,7 +11,7 @@ import httpx
 import pytest
 
 from ggselflow.api.contexts import ContextCache, ContextName, response_data
-from ggselflow.exceptions import ExternalServiceException
+from ggselflow.exceptions import ExternalServiceException, ValidationException
 from ggselflow.handlers.cache import ChatCache, OrderCache
 from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
@@ -459,3 +461,32 @@ async def test_invalidate_detaches_request_in_progress():
     assert (await cache.get(ORDER_CONTEXT, api, 1)).content_id == 2
     assert api.api_v1.orders.order_info.await_count == 2
     assert not cache._pending
+
+
+@async_test
+async def test_unknown_context_name_raises_validation_exception():
+    """
+    Что тестирует:
+        HandlerResult.invalidate и prefetch с неизвестным именем контекста.
+    Порядок действий:
+        Вызывает invalidate("x") и prefetch("order", "x") у результата заказа, перехватывая предупреждения.
+    Ожидаемый результат:
+        ValidationException с кодом VALIDATION_ERROR (не сырой ValueError); запросы не выполняются,
+        брошенных корутин известных контекстов нет.
+    Что предотвращает:
+        Исключение неожиданного типа и RuntimeWarning при опечатке в имени контекста.
+    """
+    api = api_mock()
+    result = order_result(api, ContextCache())
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValidationException) as invalidated:
+            result.invalidate("x")
+        with pytest.raises(ValidationException) as prefetched:
+            await result.prefetch("order", "x")
+        gc.collect()
+
+    assert invalidated.value.code == prefetched.value.code == "VALIDATION_ERROR"
+    api.api_v1.orders.order_info.assert_not_awaited()
+    assert not [warning for warning in caught if "never awaited" in str(warning.message)]

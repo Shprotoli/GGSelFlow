@@ -321,3 +321,23 @@ def test_date_conditions_accept_ggsel_iso_dates():
     assert Date.ge("2026-10-26T19:03:20.825+03:00") == "2026-10-26T19:03:20.825+03:00"
     assert Date.le(api_date) == local.strftime("%Y-%m-%d %H:%M:%S")
     assert (F.date == Date.ge("2000-01-01 00:00:00"))(sale(date=api_date))
+
+
+@pytest.mark.parametrize("method", ["eq", "ne", "lt", "le", "gt", "ge"])
+def test_unparseable_date_condition_fails_at_declaration(method):
+    """
+    Что тестирует:
+        Объявление условия Date со строкой, которая не разбирается ни по fmt, ни как ISO 8601.
+    Порядок действий:
+        Вызывает Date.<method>("31.10.2026"); затем корректное условие сравнивается с неразбираемым
+        значением поля.
+    Ожидаемый результат:
+        ValidationException с кодом INVALID_DATE_CONDITION при объявлении (не сырой ValueError);
+        неразбираемое значение поля по-прежнему просто не совпадает.
+    Что предотвращает:
+        Ошибку подписки неожиданного типа вместо исключения проекта.
+    """
+    with pytest.raises(ValidationException) as caught:
+        getattr(Date, method)("31.10.2026")
+    assert caught.value.code == "INVALID_DATE_CONDITION"
+    assert (getattr(Date, method)("2026-10-31 00:00:00") == "31.10.2026") is False

@@ -7,7 +7,7 @@ from ggsel_py import GgselApiMaster
 from pydantic import PrivateAttr
 
 from ggselflow.api.contexts import Context, ContextCache, ContextName
-from ggselflow.exceptions import ErrorCode, InvalidStateException
+from ggselflow.exceptions import ErrorCode, InvalidStateException, ValidationException
 from ggselflow.models.base import BaseSchema
 from ggselflow.models.api import (
     ChatData,
@@ -25,6 +25,17 @@ from ggselflow.models.handler.contexts import (
     PRODUCT_CONTEXT,
     UNIQUE_CODE_CONTEXT,
 )
+
+
+def _context_names(names: tuple[ContextName | str, ...]) -> list[ContextName]:
+    """Приводит имена контекстов к :py:class:`ContextName`; неизвестное имя — :py:class:`ValidationException`."""
+    try:
+        return [ContextName(name) for name in names]
+    except ValueError as error:
+        raise ValidationException(
+            f"Неизвестный контекст. Допустимые имена: {', '.join(ContextName)}.",
+            cause=error,
+        ) from error
 
 
 class HandlerResult(BaseSchema):
@@ -89,7 +100,7 @@ class HandlerResult(BaseSchema):
         Сбрасывает загруженные контексты (все — без аргументов): следующее обращение
         выполнит новый запрос. Запись общего кэша Bot по тому же ключу тоже удаляется.
         """
-        for name in map(ContextName, names or ContextName):
+        for name in _context_names(names) if names else ContextName:
             self._contexts.pop(name, None)
             key = self._context_keys.pop(name, None)
             if self._context_cache is not None and key is not None:
@@ -97,7 +108,7 @@ class HandlerResult(BaseSchema):
 
     async def prefetch(self, *names: ContextName | str) -> None:
         """Загружает несколько контекстов параллельно, например ``await result.prefetch("order", "product")``."""
-        await gather(*(getattr(self, f"{ContextName(name)}_ctx") for name in names))
+        await gather(*(getattr(self, f"{name}_ctx") for name in _context_names(names)))
 
     @property
     async def order_ctx(self) -> OrderData:
