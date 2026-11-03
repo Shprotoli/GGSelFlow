@@ -65,6 +65,9 @@ class EventLoop:
         self._delay = delay
         self._result_task_queue = Queue(maxsize=RESULT_QUEUE_SIZE)
         self._task_queue = events_subscribed
+        # Сильные ссылки на задачи передачи результата в очередь: event loop хранит только слабые,
+        # и ожидающая места в очереди задача могла быть собрана сборщиком мусора вместе с результатом
+        self._background_tasks: set[Task] = set()
 
     async def listen(self):
         worker_task = create_task(self.worker())
@@ -185,6 +188,8 @@ class EventLoop:
         :param dispatch_func: Функция :py:meth:`Handler.dispatch` у класса, наследующегося от :py:class:`Handler`
         """
         put_task = create_task(self._put_result(task, dispatch_func))
+        self._background_tasks.add(put_task)
+        put_task.add_done_callback(self._background_tasks.discard)
         put_task.add_done_callback(self._log_background_task_error)
 
     async def _put_result(

@@ -273,6 +273,36 @@ async def test_callback_tasks_are_referenced_until_finished(api):
 
 
 @async_test
+async def test_result_queue_tasks_are_referenced_until_finished():
+    """
+    Что тестирует:
+        Хранение ссылок на задачи EventLoop._done_callback, ожидающие места в очереди результатов.
+    Порядок действий:
+        Заполняет очередь результатов, вызывает _done_callback и проверяет набор фоновых задач
+        EventLoop; затем освобождает место в очереди.
+    Ожидаемый результат:
+        Пока результат ждёт места, задача есть в EventLoop._background_tasks; после передачи — удалена,
+        а результат попал в очередь.
+    Что предотвращает:
+        Сборку незавершённой задачи сборщиком мусора и потерю результата опроса
+        (тот же класс дефекта, что исправлен в Handler._spawn).
+    """
+    loop = EventLoop(0.01, {})
+    loop._result_task_queue = asyncio.Queue(maxsize=1)
+    loop._result_task_queue.put_nowait("busy")
+    task = asyncio.create_task(asyncio.sleep(0))
+    await task
+
+    loop._done_callback(task, Mock())
+    await asyncio.sleep(0)
+    assert len(loop._background_tasks) == 1
+
+    assert loop._result_task_queue.get_nowait() == "busy"
+    await spin_until(lambda: not loop._background_tasks)
+    assert loop._result_task_queue.get_nowait()[0] is task
+
+
+@async_test
 async def test_cancelled_dispatch_restores_cache(api):
     """
     Что тестирует:
