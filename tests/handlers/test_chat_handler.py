@@ -95,22 +95,20 @@ def test_build_message_contexts_creates_context_for_one_chat(handler):
     Что тестирует:
         Преобразование ответа list_messages в MessageHandlerResult.
     Порядок действий:
-        Передаёт один ID заказа, один чат и ответ с одним валидным сообщением.
+        Передаёт один чат и ответ с одним валидным сообщением.
     Ожидаемый результат:
-        Возвращается один контекст без ID заказа для повторной обработки.
+        Возвращается один контекст (не None — повторная обработка не нужна).
     Что предотвращает:
         Потерю текста сообщения или неверную валидацию стандартного ответа API.
     """
-    contexts, retry_invoice_ids = handler._build_message_contexts(
-        [1],
-        [ChatData.model_validate(chat())],
-        [NS(messages=[message()])],
+    contexts = handler._build_message_contexts(
+        ChatData.model_validate(chat()),
+        NS(messages=[message()]),
     )
 
     assert len(contexts) == 1
     assert contexts[0].chat_id == 1
     assert contexts[0].message == "hello"
-    assert retry_invoice_ids == set()
 
 
 def test_build_message_contexts_marks_broken_response_for_retry(handler):
@@ -120,18 +118,15 @@ def test_build_message_contexts_marks_broken_response_for_retry(handler):
     Порядок действий:
         Передаёт новый чат и объект ответа без ожидаемого атрибута.
     Ожидаемый результат:
-        Контексты не создаются, ID заказа добавляется в retry_invoice_ids.
+        Контексты не создаются, возвращается None — чат нужно запросить повторно.
     Что предотвращает:
         Фиксацию в кэше чата, сообщения которого не удалось разобрать.
     """
-    contexts, retry_invoice_ids = handler._build_message_contexts(
-        [1],
-        [ChatData.model_validate(chat())],
-        [NS()],
-    )
-
-    assert contexts == []
-    assert retry_invoice_ids == {1}
+    assert handler._build_message_contexts(ChatData.model_validate(chat()), NS()) is None
+    assert handler._build_message_contexts(
+        ChatData.model_validate(chat()),
+        NS(messages=[message(), {"id": "broken"}]),
+    ) is None
 
 
 @async_test

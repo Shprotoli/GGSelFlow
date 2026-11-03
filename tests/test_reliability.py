@@ -27,7 +27,7 @@ from ggselflow.handlers.cache import ChatCache, OrderCache
 from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
 from ggselflow.models import MessageHandlerResult, OrderHandlerResult
-from ggselflow.models.api import ChatData, InvoiceData, OrderData
+from ggselflow.models.api import InvoiceData, OrderData
 from ggselflow.models.base import BaseSchema
 from ggselflow.models.api.order import ProductData
 from ggselflow.models.api.other import UniqueCodeStateData
@@ -207,29 +207,36 @@ async def test_order_handler_restores_cache_for_invalid_sales_collection():
     assert handler._cache.get(1) == "saved"
 
 
-def test_chat_handler_keeps_message_responses_matched_to_their_chat():
+@async_test
+async def test_chat_handler_keeps_message_responses_matched_to_their_chat():
     """
     Что тестирует:
         Сопоставление каждого ответа list_messages только с соответствующим чатом.
     Порядок действий:
-        Передаёт два чата и два списка сообщений с разными текстами.
+        После прогрева пустым снимком передаёт снимок из двух чатов; list_messages отвечает
+        каждому чату своим сообщением.
     Ожидаемый результат:
-        Формируются два контекста с правильными chat_id и текстами.
+        Callback получает два события с правильными chat_id и текстами, по одному на чат.
     Что предотвращает:
         Перемешивание сообщений разных заказов и умножение callback-событий.
     """
-    handler = ChatHandler(AsyncMock(), {}, api_mock(), ChatCache())
-    contexts, retry_ids = handler._build_message_contexts(
-        [1, 2],
-        [ChatData.model_validate(chat(id_i=1)), ChatData.model_validate(chat(id_i=2))],
-        [NS(messages=[message(1, "first")]), NS(messages=[message(2, "second")])],
+    api = api_mock()
+    texts = {1: "first", 2: "second"}
+    api.api_v1.chats.list_messages.side_effect = (
+        lambda id_i, newer: NS(messages=[message(id_i, texts[id_i])])
     )
+    handler = ChatHandler(AsyncMock(), {}, api, ChatCache())
+    delivered = []
 
-    assert [(context.chat_id, context.message) for context in contexts] == [
-        (1, "first"),
-        (2, "second"),
-    ]
-    assert retry_ids == set()
+    async def callback(result):
+        delivered.append((result.chat_id, result.message))
+
+    handler.register(callback)
+    await handler._dispatch_safely(NS(items=[]))
+    await handler._dispatch_safely(NS(items=[chat(id_i=1), chat(id_i=2)]))
+    await spin_until(lambda: len(delivered) == 2)
+
+    assert sorted(delivered) == [(1, "first"), (2, "second")]
 
 
 def test_handlers_keep_empty_markers_as_cached_values():
@@ -517,11 +524,11 @@ def test_handlers_reject_invalid_records_and_chat_response_shapes(monkeypatch):
     Что тестирует:
         Изоляцию неверных элементов API и отказ от обработки коллекций неверного типа.
     Порядок действий:
-        Передаёт handlers повреждённый элемент, ChatHandler — items не списком и несогласованные списки сообщений.
+        Передаёт handlers повреждённый элемент, ChatHandler — items не списком.
     Ожидаемый результат:
         Неверный элемент и структурные ошибки становятся ResponseValidationException без изменения кэша.
     Что предотвращает:
-        Падение всего цикла из-за одной повреждённой продажи или чата и неверное сопоставление ответов.
+        Падение всего цикла из-за одной повреждённой продажи или чата.
     """
     chat_logger = Mock()
     order_logger = Mock()
@@ -536,8 +543,6 @@ def test_handlers_reject_invalid_records_and_chat_response_shapes(monkeypatch):
     assert collected == []
     with pytest.raises(ResponseValidationException):
         chat_handler._prepare_new_chat_requests(NS(items=None), set(), [])
-    with pytest.raises(ResponseValidationException):
-        chat_handler._build_message_contexts([1], [], [])
     with pytest.raises(ResponseValidationException):
         chat_handler._prepare_new_chat_requests(NS(items=[{}]), set(), [])
 

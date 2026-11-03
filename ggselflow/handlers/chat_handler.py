@@ -6,11 +6,7 @@ from ggsel_py.schemas.v1.messages_object import MessagesObject
 from ggsel_py.tools.handlers import ApiResult
 
 from ggselflow.enums import EventType, Operation
-from ggselflow.exceptions import (
-    ErrorCode,
-    ProjectException,
-    ResponseValidationException,
-)
+from ggselflow.exceptions import ErrorCode, ProjectException
 from ggselflow.api.contexts import ContextCache
 from ggselflow.api.calls import call_ggsel_api, parse_items
 from ggselflow.typing import EmptySet, EmptyList, ChatItem
@@ -58,55 +54,31 @@ class ChatHandler(Handler):
 
     def _build_message_contexts(
             self,
-            invoice_ids: list[int],
-
-            chats: list[ChatData],
-            messages: list[MessagesObject],
-    ) -> tuple[list[MessageHandlerResult], set[int]]:
+            chat: ChatData,
+            messages: MessagesObject,
+    ) -> list[MessageHandlerResult] | None:
         """
-        Формирует контексты сообщений на основе полученных данных.
+        Формирует контексты сообщений одного чата из ответа `list_messages`.
 
-        Метод объединяет сообщения, заказы и информацию о продуктах,
-        валидирует полученные данные и создаёт объекты MessageHandlerResult.
+        :param chat: Данные чата из снимка `list_chats`.
+        :param messages: Ответ `list_messages` этого чата.
 
-        :param invoice_ids:
-            Список уникальных ID заказов, соответствующий полученным сообщениям.
-
-        :param messages:
-            Список объектов с сообщениями пользователей.
-
-        :return:
-            Кортеж из двух значений:
-            - contexts — список сформированных контекстов сообщений;
-            - retry_invoice_ids — множество ID заказов, для которых
-              не удалось корректно сформировать контекст.
+        :return: Контексты сообщений либо ``None``, если ответ не удалось разобрать
+            и чат нужно запросить повторно.
         """
-        contexts: list[MessageHandlerResult] = []
-        retry_invoice_ids = set()
-
-        if len(invoice_ids) != len(chats) or len(chats) != len(messages):
-            raise ResponseValidationException(
-                "Количество чатов и ответов со списками сообщений не совпадает.",
-                code=ErrorCode.CHAT_RESPONSE_COUNT_MISMATCH,
+        try:
+            return [
+                self._bind_result(MessageHandlerResult(
+                    chat=chat,
+                    result_api=MessageData.model_validate(message),
+                ))
+                for message in messages.messages
+            ]
+        except (AttributeError, KeyError, TypeError, ValidationError):
+            logger.warning(
+                f"Чат заказа {chat.id_i} не был корректно получен от GGSel API, вызвано исключение"
             )
-
-        for invoice_id, chat, messages_obj in zip(invoice_ids, chats, messages):
-            try:
-                chat_contexts: list[MessageHandlerResult] = []
-                for message in messages_obj.messages:
-                    context = MessageHandlerResult(
-                        chat=chat,
-                        result_api=MessageData.model_validate(message),
-                    )
-                    chat_contexts.append(self._bind_result(context))
-                contexts.extend(chat_contexts)
-            except (AttributeError, KeyError, TypeError, ValidationError):
-                retry_invoice_ids.add(invoice_id)
-                logger.warning(
-                    f"Чат заказа {invoice_id} не был корректно получен от GGSel API, вызвано исключение"
-                )
-
-        return contexts, retry_invoice_ids
+            return None
 
     def _prepare_new_chat_requests(self, result: ApiResult, last_events: EmptySet[int], new_events: EmptyList[int]) \
             -> tuple[list[ChatData], list[Coroutine]]:
@@ -239,8 +211,8 @@ class ChatHandler(Handler):
             )
             return False
 
-        contexts, retry_invoice_ids = self._build_message_contexts([invoice_id], [chat], [messages])
-        if retry_invoice_ids:
+        contexts = self._build_message_contexts(chat, messages)
+        if contexts is None:
             return False
 
         self._notify(self._select_new_messages(invoice_id, contexts))
