@@ -34,6 +34,8 @@ class HandlerResult(BaseSchema):
     Контекст загружается при первом обращении и дальше берётся из памяти результата.
     Результаты одного Bot делят общий :py:class:`ContextCache`: два сообщения одного заказа
     выполнят один запрос `order_info`, а одновременные обращения ждут один и тот же запрос.
+    Из общего кэша берутся только данные, загрузка которых началась не раньше обнаружения события:
+    история чата более позднего сообщения содержит это сообщение.
     """
     result_api: TypedDict
 
@@ -41,15 +43,29 @@ class HandlerResult(BaseSchema):
     _context_keys: dict[ContextName, Hashable] = PrivateAttr(default_factory=dict)
     _context_locks: dict[ContextName, Lock] = PrivateAttr(default_factory=dict)
     _context_cache: ContextCache | None = PrivateAttr(default=None)
+    # Момент обнаружения события по часам общего кэша; `None` — без требования к возрасту данных
+    _detected_at: float | None = PrivateAttr(default=None)
 
     def bind_context_cache(self, cache: ContextCache | None) -> None:
         """Подключает общий кэш контекстов Bot; без него контексты кэшируются только в этом результате."""
         self._context_cache = cache
 
-    def bind(self, api: GgselApiMaster, cache: ContextCache | None = None) -> None:
-        """Привязывает результат к API и кэшу контекстов обработавшего его Bot."""
+    def bind(
+            self,
+            api: GgselApiMaster,
+            cache: ContextCache | None = None,
+            detected_at: float | None = None,
+    ) -> None:
+        """
+        Привязывает результат к API и кэшу контекстов обработавшего его Bot.
+
+        :param detected_at: Момент обнаружения события по часам `cache` (:py:meth:`ContextCache.now`);
+            по умолчанию — момент привязки.
+        """
         self.bind_api(api)
         self.bind_context_cache(cache)
+        if cache is not None:
+            self._detected_at = cache.now() if detected_at is None else detected_at
 
     async def _get_ctx(self, context: Context, key: Hashable) -> Any:
         if context.name in self._contexts:
@@ -59,7 +75,7 @@ class HandlerResult(BaseSchema):
         async with lock:
             if context.name not in self._contexts:
                 if self._context_cache is not None:
-                    value = await self._context_cache.get(context, self.api, key)
+                    value = await self._context_cache.get(context, self.api, key, not_before=self._detected_at)
                 else:
                     value = await context.fetch(self.api, key)
                 value.bind_api(self.api)

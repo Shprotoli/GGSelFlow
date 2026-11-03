@@ -53,6 +53,8 @@ class Handler(ABC):
         self._cache = cache
         # Общий кэш ленивых контекстов результатов (order_ctx, product_ctx, ...) этого Bot
         self._context_cache = context_cache
+        # Начало текущей итерации обработки по часам `_context_cache`: момент обнаружения её событий
+        self._detected_at: float | None = None
 
         # Обработчик опрашивается: от update до возврата в реестр (dispatch или ошибка update)
         self._running = False
@@ -85,8 +87,13 @@ class Handler(ABC):
         task_queue_[self.HANDLER_TITLE] = self
 
     def _bind_result(self, result: R) -> R:
-        """Привязывает результат события к API и общему кэшу контекстов этого обработчика."""
-        result.bind(self.api, self._context_cache)
+        """
+        Привязывает результат события к API и общему кэшу контекстов этого обработчика.
+
+        Все события одной итерации получают один момент обнаружения: контекст, загруженный
+        для одного из них, переиспользуется остальными (один запрос на ключ за опрос).
+        """
+        result.bind(self.api, self._context_cache, detected_at=self._detected_at)
         return result
 
     def _spawn(self, coroutine: Coroutine) -> Task:
@@ -192,6 +199,8 @@ class Handler(ABC):
 
     async def _dispatch_safely(self, result: ApiResult):
         """Обертка над `_dispatch`, которая обернуто в try-except"""
+        # Снимок событий уже получен: контексты, загрузка которых начнётся дальше, не старше событий
+        self._detected_at = None if self._context_cache is None else self._context_cache.now()
         try:
             await self._dispatch(result)
         except CancelledError:

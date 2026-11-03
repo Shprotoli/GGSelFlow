@@ -10,12 +10,13 @@ import pytest
 
 from ggselflow.api.contexts import ContextCache, ContextName, response_data
 from ggselflow.exceptions import ExternalServiceException
-from ggselflow.handlers.cache import OrderCache
+from ggselflow.handlers.cache import ChatCache, OrderCache
+from ggselflow.handlers.chat_handler import ChatHandler
 from ggselflow.handlers.order_handler import OrderHandler
 from ggselflow.models import MessageHandlerResult, OrderHandlerResult
 from ggselflow.models.api import ChatData, ChatHistoryData, MessageData, OrderData
 from ggselflow.models.handler.contexts import ORDER_CONTEXT, PRODUCT_CONTEXT
-from tests.helpers import api_mock, async_test, chat, invoice, message
+from tests.helpers import api_mock, async_test, chat, invoice, message, spin_until
 
 PRODUCT = {"id": 7, "name": "Product", "price": 100, "num_in_stock": 3, "statistics": {"sales": 5}}
 
@@ -40,7 +41,8 @@ async def test_shared_cache_runs_one_request_for_concurrent_and_repeated_access(
     Что тестирует:
         Дедупликацию запросов общего ContextCache.
     Порядок действий:
-        Два результата одного заказа одновременно обращаются к order_ctx, затем третий — позже.
+        Три результата одного заказа обнаружены в один момент (часы кэша стоят): два одновременно
+        обращаются к order_ctx, третий — после завершения запроса.
     Ожидаемый результат:
         order_info вызывается один раз, все результаты получают одинаковые данные.
     Что предотвращает:
@@ -54,7 +56,7 @@ async def test_shared_cache_runs_one_request_for_concurrent_and_repeated_access(
         return NS(content={"content_id": 1, "name": "code"})
 
     api.api_v1.orders.order_info.side_effect = order_info
-    cache = ContextCache()
+    cache = ContextCache(clock=Clock())
     first, second = order_result(api, cache), order_result(api, cache)
 
     pending = asyncio.gather(first.order_ctx, second.order_ctx)
@@ -283,3 +285,133 @@ def test_models_expose_unique_code_feedback_type_and_response_data():
     assert seller_message.is_img is None and not seller_message.from_buyer
     assert response_data(NS(product=NS(id=1)), "product") == {"id": 1}
     assert response_data({"id": 1}, "content") == {"id": 1}
+
+
+@async_test
+async def test_context_loaded_before_event_is_not_reused_for_it():
+    """
+    Что тестирует:
+        Правило «данные не старше события» в ContextCache.get (not_before).
+    Порядок действий:
+        Событие момента 0 начинает долгий запрос заказа; в момент 1 событие с not_before=1 обращается
+        к тому же заказу, затем первый запрос завершается; после этого обращаются без not_before
+        и с прежним not_before=0.
+    Ожидаемый результат:
+        Второе событие не присоединяется к начатому раньше запросу и получает новые данные;
+        завершившийся позже старый запрос не перезаписывает кэш; обращения без not_before и с более
+        ранним моментом берут свежую запись без новых запросов.
+    Что предотвращает:
+        Состояние заказа, загруженное до появления события, в callback этого события.
+    """
+    api = api_mock()
+    release = asyncio.Event()
+    responses = iter([{"content_id": 1}, {"content_id": 2}])
+
+    async def order_info(**kwargs):
+        content = next(responses)
+        if content["content_id"] == 1:
+            await release.wait()
+        return NS(content=content)
+
+    api.api_v1.orders.order_info.side_effect = order_info
+    clock = Clock()
+    cache = ContextCache(clock=clock)
+
+    early = asyncio.create_task(cache.get(ORDER_CONTEXT, api, 1, not_before=0))
+    await asyncio.sleep(0)
+    clock.now = 1
+    late = await cache.get(ORDER_CONTEXT, api, 1, not_before=1)
+    release.set()
+
+    assert (await early).content_id == 1
+    assert late.content_id == 2
+    assert (await cache.get(ORDER_CONTEXT, api, 1)).content_id == 2
+    assert (await cache.get(ORDER_CONTEXT, api, 1, not_before=0)).content_id == 2
+    assert api.api_v1.orders.order_info.await_count == 2
+    assert not cache._pending
+
+
+@async_test
+async def test_chat_history_of_later_message_contains_that_message():
+    """
+    Что тестирует:
+        chat_history_ctx для второго, более позднего сообщения чата в пределах TTL истории.
+    Порядок действий:
+        ChatHandler с общим кэшем (часы теста) доставляет сообщение 1, callback загружает историю;
+        через 4 с (интервал опроса меньше TTL 5 с) приходит сообщение 2, callback снова читает историю.
+    Ожидаемый результат:
+        История второго события содержит сообщение 2; list_messages(count=100) выполнен дважды.
+    Что предотвращает:
+        Историю, загруженную обработчиком предыдущего сообщения, без самого нового сообщения.
+    """
+    api = api_mock()
+    server_messages = []
+
+    async def list_messages(id_i, newer=False, count=None):
+        return NS(messages=list(server_messages))
+
+    api.api_v1.chats.list_messages.side_effect = list_messages
+    clock = Clock()
+    handler = ChatHandler(AsyncMock(), {}, api, ChatCache(), context_cache=ContextCache(clock=clock))
+    histories = []
+
+    async def callback(result):
+        histories.append([item.id for item in (await result.chat_history_ctx).messages])
+
+    handler.register(callback)
+    await handler._dispatch_safely(NS(items=[]))
+
+    clock.now = 1
+    server_messages.append(message(1, "a"))
+    await handler._dispatch_safely(NS(items=[chat(1, last_message="a")]))
+    await spin_until(lambda: len(histories) == 1)
+
+    clock.now = 5
+    server_messages.append(message(2, "b"))
+    await handler._dispatch_safely(NS(items=[chat(1, last_message="b")]))
+    await spin_until(lambda: len(histories) == 2)
+
+    assert histories == [[1], [1, 2]]
+    history_calls = [call for call in api.api_v1.chats.list_messages.await_args_list if "count" in call.kwargs]
+    assert len(history_calls) == 2
+
+
+@async_test
+async def test_events_of_one_iteration_share_context_requests():
+    """
+    Что тестирует:
+        Дедупликацию запросов контекстов для событий одной итерации опроса при правиле not_before.
+    Порядок действий:
+        За один опрос приходят 5 сообщений чата заказа 1 и (позже, после паузы запроса) сообщение
+        чата заказа 2 того же товара; каждый callback читает order_ctx и product_ctx. Часы реальные.
+    Ожидаемый результат:
+        order_info — по одному запросу на заказ, product_info — один запрос на все 6 событий.
+    Что предотвращает:
+        Лишние запросы (и 429) из-за того, что события одной итерации привязаны в разные моменты.
+    """
+    api = api_mock()
+
+    async def list_messages(id_i, newer=False):
+        if id_i == 2:
+            # Чат 2 разбирается после того, как callback-и чата 1 начали загрузку контекстов
+            await asyncio.sleep(0.01)
+            return NS(messages=[message(10)])
+        return NS(messages=[message(message_id) for message_id in range(1, 6)])
+
+    api.api_v1.chats.list_messages.side_effect = list_messages
+    api.api_v1.orders.order_info.side_effect = lambda invoice_id: NS(content={"content_id": invoice_id})
+    api.api_v1.products.product_info.return_value = NS(product=PRODUCT)
+    handler = ChatHandler(AsyncMock(), {}, api, ChatCache(), context_cache=ContextCache())
+    seen = []
+
+    async def callback(result):
+        seen.append(((await result.order_ctx).content_id, (await result.product_ctx).id))
+
+    handler.register(callback)
+    await handler._dispatch_safely(NS(items=[]))
+    await handler._dispatch_safely(NS(items=[chat(1, last_message="a"), chat(2, last_message="b")]))
+    await spin_until(lambda: len(seen) == 6)
+
+    assert sorted(seen) == [(1, 7)] * 5 + [(2, 7)]
+    assert sorted(call.kwargs["invoice_id"] for call in api.api_v1.orders.order_info.await_args_list) == [1, 2]
+    api.api_v1.products.product_info.assert_awaited_once_with(product_id=7)
