@@ -47,6 +47,14 @@ LOGGING_CONFIG = {
             "handlers": ["console"],
             "propagate": False,
         },
+        # httpx пишет на INFO каждую строку запроса с полным URL, а ggsel_py передаёт токен V1
+        # параметром URL (`?token=...`): при корневом уровне INFO токен печатался бы при каждом опросе
+        "httpx": {
+            "level": "WARNING",
+        },
+        "httpcore": {
+            "level": "WARNING",
+        },
     },
 
     "root": {

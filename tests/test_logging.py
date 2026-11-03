@@ -1,3 +1,4 @@
+import logging
 import re
 from unittest.mock import Mock
 
@@ -184,3 +185,53 @@ async def test_timer_decorates_sync_and_async(monkeypatch):
     assert await asynchronous(1) == 3
     assert elapsed.call_count == 2
     assert asynchronous.__name__ == "asynchronous"
+
+
+@async_test
+async def test_httpx_request_log_does_not_contain_token(caplog):
+    """
+    Что тестирует:
+        Маскирование токена в строке `HTTP Request: ...`, которую httpx пишет на INFO.
+    Порядок действий:
+        Выполняет запрос httpx.AsyncClient с MockTransport и параметром token, перехватывая
+        логгер "httpx" на уровне INFO (как при logging.basicConfig(level=INFO) у пользователя).
+    Ожидаемый результат:
+        Запись о запросе есть, в ней `token=***`, значения токена нет; повторная установка
+        фильтра не добавляет второй экземпляр.
+    Что предотвращает:
+        Утечку токена V1 при каждом опросе: ggsel_py передаёт его параметром URL.
+    """
+    caplog.set_level(logging.INFO, logger="httpx")
+    module.install_redaction()
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+
+    async with httpx.AsyncClient(transport=transport) as client:
+        # client.request заблокирован fixture-ой isolate; send с MockTransport в сеть не обращается
+        request = client.build_request(
+            "GET",
+            "https://seller.ggsel.com/api_sellers/api/debates/v2",
+            params={"token": "SECRET", "id_i": 1},
+        )
+        await client.send(request)
+
+    text = "\n".join(record.getMessage() for record in caplog.records if record.name == "httpx")
+    assert "HTTP Request: GET" in text
+    assert "token=***" in text and "id_i=1" in text
+    assert "SECRET" not in caplog.text
+    assert sum(isinstance(item, module.RedactFilter) for item in logging.getLogger("httpx").filters) == 1
+
+
+def test_logging_config_raises_http_client_loggers_to_warning():
+    """
+    Что тестирует:
+        Уровень логгеров httpx и httpcore в LOGGING_CONFIG (применяется при Bot(debug=True)).
+    Порядок действий:
+        Читает конфигурацию логгеров.
+    Ожидаемый результат:
+        httpx и httpcore — WARNING, хотя корневой логгер — INFO.
+    Что предотвращает:
+        Печать URL каждого запроса опроса (с токеном V1) в консоль режима отладки.
+    """
+    assert config.LOGGING_CONFIG["root"]["level"] == "INFO"
+    assert config.LOGGING_CONFIG["loggers"]["httpx"]["level"] == "WARNING"
+    assert config.LOGGING_CONFIG["loggers"]["httpcore"]["level"] == "WARNING"

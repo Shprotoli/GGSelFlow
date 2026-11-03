@@ -2,7 +2,7 @@ import re
 from time import perf_counter
 from traceback import format_exception
 from contextlib import ContextDecorator
-from logging import getLogger
+from logging import Filter, LogRecord, getLogger
 from enum import StrEnum
 from functools import wraps
 from inspect import iscoroutinefunction
@@ -20,6 +20,43 @@ SECRET_PATTERN = re.compile(
 def redact(text: str) -> str:
     """Заменяет значения токенов, ключей и подписей в тексте на `***`."""
     return SECRET_PATTERN.sub(lambda match: (match.group(1) or match.group(2)) + "***", text)
+
+
+# Логгеры HTTP-клиента ggsel_py: httpx пишет полный URL запроса (с `?token=...`) в строку
+# `HTTP Request: ...`, httpcore — в свою диагностику. Фильтр вешается на каждый логгер, который пишет
+# записи: фильтр логгера не применяется к записям дочерних логгеров
+HTTP_LOGGERS = (
+    "httpx",
+    "httpcore",
+    "httpcore.connection",
+    "httpcore.http11",
+    "httpcore.http2",
+    "httpcore.proxy",
+    "httpcore.socks",
+)
+
+
+class RedactFilter(Filter):
+    """Маскирует секреты в итоговом тексте записи до того, как её получат обработчики логов."""
+
+    def filter(self, record: LogRecord) -> bool:
+        record.msg = redact(record.getMessage())
+        record.args = ()
+        return True
+
+
+def install_redaction(names: tuple[str, ...] = HTTP_LOGGERS) -> None:
+    """
+    Подключает :py:class:`RedactFilter` к логгерам `names`, в том числе у пользователя с
+    ``logging.basicConfig(level=INFO)``. Повторный вызов фильтр не дублирует.
+    """
+    for name in names:
+        target = getLogger(name)
+        if not any(isinstance(filter_, RedactFilter) for filter_ in target.filters):
+            target.addFilter(RedactFilter())
+
+
+install_redaction()
 
 
 class LoggerType(StrEnum):
