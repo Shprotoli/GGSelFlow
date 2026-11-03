@@ -415,3 +415,47 @@ async def test_events_of_one_iteration_share_context_requests():
     assert sorted(seen) == [(1, 7)] * 5 + [(2, 7)]
     assert sorted(call.kwargs["invoice_id"] for call in api.api_v1.orders.order_info.await_args_list) == [1, 2]
     api.api_v1.products.product_info.assert_awaited_once_with(product_id=7)
+
+
+@async_test
+async def test_invalidate_detaches_request_in_progress():
+    """
+    Что тестирует:
+        ContextCache.invalidate во время выполняющегося запроса.
+    Порядок действий:
+        Запрос заказа снимает состояние «сервера» в начале и засыпает; во время него состояние меняется
+        и вызывается invalidate; затем новое обращение и завершение старого запроса.
+    Ожидаемый результат:
+        Ожидавший старый запрос получает его (старые) данные; новое обращение выполняет новый запрос
+        и получает новые данные; в кэше остаются новые данные, старый запрос их не перезаписывает.
+    Что предотвращает:
+        Данные до сброса после invalidate: присоединение к старому запросу и его запись в кэш.
+    """
+    api = api_mock()
+    state = {"content_id": 1}
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def order_info(**kwargs):
+        snapshot = dict(state)
+        if snapshot["content_id"] == 1:
+            started.set()
+            await release.wait()
+        return NS(content=snapshot)
+
+    api.api_v1.orders.order_info.side_effect = order_info
+    cache = ContextCache()
+
+    stale = asyncio.create_task(cache.get(ORDER_CONTEXT, api, 1))
+    await started.wait()
+    state["content_id"] = 2
+    cache.invalidate(ContextName.ORDER, 1)
+
+    fresh = asyncio.create_task(cache.get(ORDER_CONTEXT, api, 1))
+    await asyncio.sleep(0)
+    release.set()
+
+    assert (await stale).content_id == 1
+    assert (await fresh).content_id == 2
+    assert (await cache.get(ORDER_CONTEXT, api, 1)).content_id == 2
+    assert api.api_v1.orders.order_info.await_count == 2
+    assert not cache._pending

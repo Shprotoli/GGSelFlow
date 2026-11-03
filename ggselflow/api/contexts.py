@@ -131,10 +131,16 @@ class ContextCache:
         return await shield(pending[1])
 
     def invalidate(self, name: ContextName | None = None, key: Hashable | None = None) -> None:
-        """Удаляет записи контекста `name` (все — при ``None``) по ключу `key` (все ключи — при ``None``)."""
-        for cache_key in list(self._entries):
-            if (name is None or cache_key[0] == name) and (key is None or cache_key[1] == key):
-                del self._entries[cache_key]
+        """
+        Удаляет записи контекста `name` (все — при ``None``) по ключу `key` (все ключи — при ``None``).
+
+        Идущие запросы по этим ключам отвязываются: следующее обращение выполнит новый запрос,
+        а результат отвязанного получат только те, кто уже его ждал; в кэш он не записывается.
+        """
+        for storage in (self._entries, self._pending):
+            for cache_key in list(storage):
+                if (name is None or cache_key[0] == name) and (key is None or cache_key[1] == key):
+                    del storage[cache_key]
 
     def _is_current(self, cache_key: tuple[ContextName, Hashable], task: Task | None) -> bool:
         pending = self._pending.get(cache_key)
@@ -143,7 +149,7 @@ class ContextCache:
     async def _load(self, context: Context[M], api: GgselApiMaster | None, key: Hashable) -> M:
         cache_key = (context.name, key)
         value = await context.fetch(api, key)
-        # Запрос, заменённый более свежим, не перезаписывает кэш данными, загрузка которых началась раньше
+        # Запрос, заменённый более свежим или отвязанный invalidate, не записывает в кэш устаревшие данные
         if self._is_current(cache_key, current_task()):
             started_at = self._pending[cache_key][0]
             self._entries[cache_key] = (started_at, self._clock() + context.ttl, value)
