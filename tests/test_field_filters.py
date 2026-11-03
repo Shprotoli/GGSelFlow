@@ -140,6 +140,49 @@ def test_invalid_filters_fail_at_declaration():
         F._private
 
 
+@pytest.mark.parametrize("build", [
+    lambda: (F.product.price_rub > 500) and (F.product.id == 5),
+    lambda: (F.product.price_rub > 500) or (F.product.id == 5),
+    lambda: not (F.product.price_rub > 500),
+    lambda: 500 < F.product.price_rub < 1000,
+    lambda: F.product.price_rub and F.product.id,
+    lambda: bool(F.product.is_missing()),
+], ids=["and", "or", "not", "chained-comparison", "field-and", "bool"])
+def test_boolean_operators_on_filters_fail_at_declaration(build):
+    """
+    Что тестирует:
+        Запрет and/or/not и цепочек сравнений для фильтров и полей F.
+    Порядок действий:
+        Объявляет фильтр через and, or, not, цепочку 500 < F.x < 1000, and полей и bool().
+    Ожидаемый результат:
+        ValidationException с кодом INVALID_FILTER и подсказкой про &, |, ~ при объявлении.
+    Что предотвращает:
+        Молчаливую потерю части условия: Filter всегда истинен, и `a and b` превращался в `b`.
+    """
+    with pytest.raises(ValidationException) as caught:
+        build()
+    assert caught.value.code == "INVALID_FILTER"
+    assert "&" in str(caught.value) and "|" in str(caught.value) and "~" in str(caught.value)
+
+
+def test_operator_combinations_still_work_with_registration(dispatcher):
+    """
+    Что тестирует:
+        Отсутствие приведения Filter к bool во внутреннем коде (combine, as_filter, register, _notify).
+    Порядок действий:
+        Регистрирует подписку с фильтром (a > 500) & (a < 1000) и kwargs, вызывает фильтр на продажах.
+    Ожидаемый результат:
+        Регистрация проходит без ошибок, фильтр совпадает только с продажей в диапазоне.
+    Что предотвращает:
+        Поломку штатного пути подписки из-за запрета bool.
+    """
+    in_range = (F.product.price_rub > 500) & (F.product.price_rub < 1000)
+    dispatcher.order(in_range, ~F.product.name.is_missing(), invoice_id=[1, 2])(AsyncMock())
+    (_, registered), = dispatcher._order_handler._register_function
+
+    assert [registered(sale(1, price=price)) for price in (100, 700, 1500)] == [False, True, False]
+
+
 def test_legacy_mapping_and_kwargs_are_kept():
     """
     Что тестирует:

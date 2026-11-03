@@ -27,12 +27,26 @@ from ggselflow.exceptions import ErrorCode, ValidationException
 MISSING = object()
 
 
+def _reject_bool(self) -> bool:
+    """
+    Запрещает проверку истинности фильтра и поля: ``and``, ``or``, ``not`` и цепочки сравнений
+    (``500 < F.x < 1000``) приводят объект к bool и молча отбрасывают часть условия.
+    """
+    raise ValidationException(
+        "Фильтры объединяются операторами & (И), | (ИЛИ), ~ (НЕ) со скобками, а не and/or/not "
+        "и не цепочкой сравнений: (F.product.price_rub > 500) & (F.product.price_rub < 1000).",
+        code=ErrorCode.INVALID_FILTER,
+    )
+
+
 class Filter(ABC):
     """Условие на результат события; поддерживает ``&`` (И), ``|`` (ИЛИ) и ``~`` (НЕ)."""
 
     @abstractmethod
     def __call__(self, result: Any) -> bool:
         raise NotImplementedError
+
+    __bool__ = _reject_bool
 
     def __and__(self, other: "Filter | Callable") -> "Filter":
         return AllOf(self, as_filter(other))
@@ -178,6 +192,7 @@ class Field:
         return ".".join(("F", *self.path))
 
     __hash__ = None
+    __bool__ = _reject_bool
 
     def _condition(self, check: Callable[[Any], bool], description: str) -> FieldCondition:
         if not self.path:
