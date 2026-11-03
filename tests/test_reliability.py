@@ -16,6 +16,7 @@ from ggselflow.event_dispatcher import EventDispatcher
 from ggselflow.event_loop import EventLoop
 from ggselflow.exceptions import (
     ConfigurationException,
+    ErrorCode,
     ExternalServiceException,
     InvalidStateException,
     NotFoundException,
@@ -31,7 +32,7 @@ from ggselflow.models.api import InvoiceData, OrderData
 from ggselflow.models.base import BaseSchema
 from ggselflow.models.api.order import ProductData
 from ggselflow.models.api.other import UniqueCodeStateData
-from ggselflow.api.calls import require_api, api_error_from_status, call_ggsel_api, to_project_exception
+from ggselflow.api.calls import require_api, api_error_from_status, call_ggsel_api, parse_items, to_project_exception
 from ggselflow.filters import Date
 from ggselflow.settings import validate_credentials, validate_limit
 from tests.helpers import api_mock, async_test, chat, invoice, message, spin_until
@@ -526,7 +527,8 @@ def test_handlers_reject_invalid_records_and_chat_response_shapes(monkeypatch):
     Порядок действий:
         Передаёт handlers повреждённый элемент, ChatHandler — items не списком.
     Ожидаемый результат:
-        Неверный элемент и структурные ошибки становятся ResponseValidationException без изменения отметок.
+        Неверный элемент пропускается без отметки, список неверного типа становится
+        ResponseValidationException; parse_items без on_invalid по-прежнему отклоняет элемент.
     Что предотвращает:
         Падение всего цикла из-за одной повреждённой продажи или чата.
     """
@@ -538,13 +540,16 @@ def test_handlers_reject_invalid_records_and_chat_response_shapes(monkeypatch):
     order_handler = OrderHandler(AsyncMock(), {}, api_mock(), SeenSales())
 
     collected = []
-    with pytest.raises(ResponseValidationException):
-        order_handler._collect_new_sales(NS(sales=[{}]), collected)
-    assert collected == []
+    order_handler._collect_new_sales(NS(sales=[{}]), collected)
+    assert collected == [] and order_handler._seen._state == {}
     with pytest.raises(ResponseValidationException):
         chat_handler._prepare_new_chat_requests(NS(items=None), set(), [])
-    with pytest.raises(ResponseValidationException):
-        chat_handler._prepare_new_chat_requests(NS(items=[{}]), set(), [])
+    assert chat_handler._prepare_new_chat_requests(NS(items=[{}]), set(), []) == ([], [])
+    assert chat_handler._seen._state == {}
+    with pytest.raises(ResponseValidationException) as error:
+        parse_items([{}], InvoiceData, list_code=ErrorCode.INVALID_SALES_RESPONSE,
+                    item_code=ErrorCode.INVALID_SALE_ITEM, subject="продаж")
+    assert error.value.code == ErrorCode.INVALID_SALE_ITEM
 
 
 @async_test

@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from functools import wraps
 
 import pytest
+from pydantic import ValidationError
 
 from ggsel_py.schemas.v1.chats_object import ChatsObject
 from ggsel_py.schemas.v1.last_sales_object import LastSalesObject
@@ -64,18 +65,25 @@ async def test_chat_handler_first_iteration(api_key, token):
     Что тестирует:
         Первую итерацию ChatHandler на реальном списке непрочитанных чатов.
     Ожидаемый результат:
-        list_chats разбирается в ChatsObject, каждый чат — в ChatData, обработчик прогрет без ошибок.
+        list_chats разбирается в ChatsObject, обработчик прогрет без ошибок и отметил ровно те чаты,
+        которые разбираются в ChatData. API присылает и чаты с id_i/email/product = null:
+        они пропускаются и не мешают остальным.
     """
     async with live_bot(api_key, token) as bot:
         handler = bot.subscribe._chat_handler
 
         result = await handler._update()
         assert isinstance(result, ChatsObject)
+        valid_ids = set()
         for chat in result.items:
-            ChatData.model_validate(chat)
+            try:
+                valid_ids.add(ChatData.model_validate(chat).id_i)
+            except ValidationError:
+                pass
 
         await handler._dispatch_safely(result)
         assert handler.is_warmed_up
+        assert set(handler._seen._state) == valid_ids
 
 
 @live_test

@@ -134,27 +134,27 @@ async def test_dispatch_reuses_context_filter_for_orders(handler):
 
 
 @async_test
-async def test_invalid_first_snapshot_is_not_counted_as_warm_up(handler):
+async def test_invalid_sale_in_first_snapshot_is_skipped_and_delivered_once_fixed(handler):
     """
     Что тестирует:
-        Правило AGENTS.md: итерация с повреждённым элементом ответа не считается прогревом.
+        Прогрев на снимке с повреждённой продажей: она пропускается, остальные запоминаются.
     Порядок действий:
-        Первый снимок содержит корректную продажу 1 и повреждённый элемент; второй — только продажу 1;
-        третий — продажи 1 и 2.
+        Первый снимок содержит корректную продажу 1 и повреждённую продажу 2; второй — продажу 1
+        и уже корректную продажу 2; третий — тот же.
     Ожидаемый результат:
-        Продажа 1 не доставляется (прогрев выполняется на втором снимке), продажа 2 доставляется один раз.
+        Первая итерация засчитывается прогревом и отмечает только продажу 1; продажа 2 без отметки
+        доставляется, когда API присылает её корректной, и ровно один раз.
     Что предотвращает:
-        Рассылку исторических продаж при старте: если сбойная итерация засчитала бы прогрев,
-        откат отметок сделал бы продажу 1 «новой» и callback получил бы старый заказ.
+        Рассылку исторических продаж при старте и потерю продажи, пришедшей повреждённой.
     """
     callback = AsyncMock()
     handler.register(callback, {})
 
     await handler._dispatch_safely(NS(sales=[invoice(1), {"invoice_id": 2}]))
-    assert not handler.is_warmed_up
-    assert handler._seen._state == {}
+    assert handler.is_warmed_up
+    assert handler._seen._state == {1: "first"}
 
-    await handler._dispatch_safely(NS(sales=[invoice(1)]))
+    await handler._dispatch_safely(NS(sales=[invoice(1), invoice(2)]))
     await handler._dispatch_safely(NS(sales=[invoice(1), invoice(2)]))
     await asyncio.sleep(0)
 
@@ -163,19 +163,17 @@ async def test_invalid_first_snapshot_is_not_counted_as_warm_up(handler):
 
 
 @async_test
-async def test_invalid_sale_after_warm_up_rolls_back_new_sale_for_redelivery(handler):
+async def test_invalid_sale_after_warm_up_does_not_block_new_sales(handler):
     """
     Что тестирует:
-        Целостный откат SeenSales, когда повреждённая продажа идёт после новой корректной.
+        Пропуск повреждённой продажи без отката новой корректной продажи того же снимка.
     Порядок действий:
         Прогревает отметки продажей 1, передаёт снимок с новой продажей 2 и повреждённым элементом,
         затем дважды — корректный снимок с продажами 1 и 2.
     Ожидаемый результат:
-        Повреждённая итерация ничего не доставляет; продажа 2 доставляется на следующем опросе
-        ровно один раз и не повторяется на последующем.
+        Продажа 2 доставляется сразу и ровно один раз; повреждённый элемент отметки не получает.
     Что предотвращает:
-        Потерю продажи: её маркер попадает в отметки до обнаружения повреждённого элемента,
-        и без recover продажа больше никогда не считалась бы новой.
+        Остановку доставки всех продаж, пока API присылает одну повреждённую.
     """
     callback = AsyncMock()
     handler.register(callback, {})
@@ -183,8 +181,8 @@ async def test_invalid_sale_after_warm_up_rolls_back_new_sale_for_redelivery(han
 
     await handler._dispatch_safely(NS(sales=[invoice(2), {"invoice_id": "broken"}]))
     await asyncio.sleep(0)
-    callback.assert_not_awaited()
-    assert handler._seen._state == {1: "first"}
+    callback.assert_awaited_once()
+    assert handler._seen._state == {1: "first", 2: "first"}
 
     await handler._dispatch_safely(NS(sales=[invoice(1), invoice(2)]))
     await handler._dispatch_safely(NS(sales=[invoice(1), invoice(2)]))
@@ -216,11 +214,11 @@ async def test_dispatch_safely_owns_iteration_outcome_and_keeps_log_text(handler
 
     handler._seen.recover()
     await handler._dispatch_safely(NS(sales=[invoice(1)]))
-    await handler._dispatch_safely(NS(sales=[invoice(2), {}]))
+    await handler._dispatch_safely(NS(sales=None))
 
     assert handler._success_iteration == 1
     assert handler._seen._state == {1: "first"}
     assert [record.getMessage() for record in caplog.records] == [
         "[GLogger | ggselflow.handlers.order_handler]: Не удалось обработать событие "
-        "[INVALID_SALE_ITEM]. | ResponseValidationException",
+        "[INVALID_SALES_RESPONSE]. | ResponseValidationException",
     ]

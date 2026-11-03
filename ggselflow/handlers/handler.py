@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from asyncio import CancelledError, create_task, Task
+from collections.abc import Hashable
 from functools import partial
 from inspect import isawaitable
 from typing import Callable, Any, Coroutine, Iterable, Mapping, TypeVar
@@ -12,7 +13,7 @@ from ggselflow.enums import EventType, Operation
 from ggselflow.api.contexts import ContextCache
 from ggselflow.filters.field import Filter, as_filter, combine
 from ggselflow.handlers.seen_events import SeenEvents
-from ggselflow.api.calls import call_ggsel_api, log_project_error, to_project_exception
+from ggselflow.api.calls import M, call_ggsel_api, log_project_error, parse_items, to_project_exception
 from ggselflow.exceptions import (
     ErrorCode,
     InvalidStateException,
@@ -57,6 +58,8 @@ class Handler(ABC):
         self._context_cache = context_cache
         # Начало текущей итерации обработки по часам `_context_cache`: момент обнаружения её событий
         self._detected_at: float | None = None
+        # Пропущенные повреждённые элементы последнего снимка: о каждом предупреждаем один раз, пока он повреждён
+        self._reported_invalid: set[Hashable] = set()
 
         # Обработчик опрашивается: от update до возврата в реестр (dispatch или ошибка update)
         self._running = False
@@ -87,6 +90,51 @@ class Handler(ABC):
         """Завершает итерацию опроса и возвращает обработчик в реестр подписок."""
         self._running = False
         task_queue_[self.HANDLER_TITLE] = self
+
+    def _parse_snapshot(
+            self,
+            items: Any,
+            model: type[M],
+            *,
+            list_code: ErrorCode,
+            item_code: ErrorCode,
+            subject: str,
+            id_field: str,
+    ) -> list[M]:
+        """
+        Разбирает список событий из ответа опроса, пропуская повреждённые элементы.
+
+        Список не того типа — :py:class:`ResponseValidationException` (итерация откатывается).
+        Элемент, не прошедший валидацию (например, чат с ``id_i: null``), пропускается: отметка
+        для него не ставится, поэтому на следующем опросе он проверяется снова, а остальные
+        события снимка доставляются. Предупреждение с кодом `item_code`, ID элемента и именами
+        неверных полей (без значений) пишется один раз, пока элемент остаётся повреждённым.
+
+        :param id_field: Поле элемента с его ID для лога (``id_i``, ``invoice_id``).
+        """
+        reported: set[Hashable] = set()
+
+        def report(item: Any, error: ValidationError) -> None:
+            item_id = item.get(id_field) if isinstance(item, Mapping) else getattr(item, id_field, None)
+            fields = tuple(sorted({".".join(map(str, issue["loc"])) for issue in error.errors()}))
+            key = (repr(item_id), fields)
+            reported.add(key)
+            log = self._logger.debug if key in self._reported_invalid else self._logger.warning
+            log(
+                f"[{item_code}] GGSel API вернул элемент списка {subject} в неверном формате, "
+                f"элемент пропущен [{id_field}: {item_id} | неверные поля: {', '.join(fields)}]"
+            )
+
+        parsed = parse_items(
+            items,
+            model,
+            list_code=list_code,
+            item_code=item_code,
+            subject=subject,
+            on_invalid=report,
+        )
+        self._reported_invalid = reported
+        return parsed
 
     def _bind_result(self, result: R) -> R:
         """

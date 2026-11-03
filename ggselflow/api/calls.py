@@ -1,5 +1,5 @@
 from asyncio import CancelledError
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any, TypeVar
 
 import httpx
@@ -146,14 +146,18 @@ def parse_items(
         list_code: ErrorCode,
         item_code: ErrorCode,
         subject: str,
+        on_invalid: Callable[[Any, ValidationError], None] | None = None,
 ) -> list[M]:
     """
     Проверяет список из ответа GGSel целиком и разбирает каждый элемент в `model`.
 
-    Ответ разбирается до каких-либо побочных эффектов (кэш, запросы), поэтому
+    Ответ разбирается до каких-либо побочных эффектов (отметки событий, запросы), поэтому
     повреждённый элемент не оставляет частично обработанную итерацию.
 
     :param subject: Что содержится в списке, для сообщения об ошибке («чатов», «продаж»).
+    :param on_invalid: Что делать с элементом, который не прошёл валидацию. ``None`` —
+        :py:class:`ResponseValidationException` с кодом `item_code`; иначе функция получает элемент
+        и ошибку, а элемент пропускается и остальные разбираются как обычно.
     """
     if not isinstance(items, list):
         raise ResponseValidationException(
@@ -166,6 +170,9 @@ def parse_items(
         try:
             parsed.append(model.model_validate(item))
         except ValidationError as error:
+            if on_invalid is not None:
+                on_invalid(item, error)
+                continue
             raise ResponseValidationException(
                 f"GGSel API вернул элемент списка {subject} в неверном формате.",
                 code=item_code,

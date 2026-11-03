@@ -2,7 +2,6 @@ from ggsel_py.tools.handlers import ApiResult
 
 from ggselflow.enums import EventType, Operation
 from ggselflow.exceptions import ErrorCode
-from ggselflow.api.calls import parse_items
 from ggselflow.typing import EmptyList, InvoiceItem
 from ggselflow.logger.loggers import GLogger, TimeLogger
 from ggselflow.handlers.seen_events import SeenSales
@@ -36,12 +35,13 @@ class OrderHandler(Handler):
         """
         seen_: SeenSales = self._seen
         sales: list[InvoiceItem] = result.sales
-        sales_data = parse_items(
+        sales_data = self._parse_snapshot(
             sales,
             InvoiceData,
             list_code=ErrorCode.INVALID_SALES_RESPONSE,
             item_code=ErrorCode.INVALID_SALE_ITEM,
             subject="продаж",
+            id_field="invoice_id",
         )
 
         for sale_data in sales_data:

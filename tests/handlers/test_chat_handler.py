@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import logging
 import warnings
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
@@ -272,40 +273,49 @@ def release_dropped_requests(logger: Mock) -> None:
     gc.collect()
 
 
-# Сбой валидации второго чата оставляет неожидаемую корутину первого (см. xfail ниже).
-@pytest.mark.filterwarnings("ignore:coroutine .* was never awaited:RuntimeWarning")
 @async_test
-async def test_invalid_chat_in_snapshot_rolls_back_new_markers_of_valid_chats(handler, api, monkeypatch):
+async def test_invalid_chat_in_snapshot_is_skipped_and_valid_chats_delivered(handler, api, caplog):
     """
     Что тестирует:
-        Целостный откат SeenChats, когда повреждён один из элементов снимка list_chats.
+        Пропуск повреждённого элемента снимка list_chats без блокировки остальных чатов.
     Порядок действий:
-        Прогревает отметки чатом 1, затем передаёт снимок с новым чатом 2 и повреждённым элементом,
-        после чего — корректный снимок с чатами 1 и 2.
+        Прогревает отметки чатом 1, затем дважды передаёт снимок с новым чатом 2 и чатом,
+        у которого id_i, email и product равны null (так их прислал живой API), и наконец
+        снимок без повреждённого чата и снова с ним.
     Ожидаемый результат:
-        Повреждённая итерация не уведомляет и не меняет отметки (чат 1 не удаляется через sync_state,
-        маркер чата 2 не сохраняется); следующий корректный опрос доставляет только чат 2 и один раз.
+        Чат 2 доставляется один раз, итерации успешны, отметка для повреждённого чата не ставится.
+        Предупреждение с кодом INVALID_CHAT_ITEM и именами полей (без значений, без email) пишется
+        один раз, пока чат повреждён, и снова, когда он повреждается повторно.
     Что предотвращает:
-        Потерю сообщения чата 2: его маркер записывается в отметки до обнаружения повреждённого
-        элемента, и без полного recover сообщение больше никогда не было бы доставлено.
+        Остановку доставки всех сообщений, пока в непрочитанных висит один чат с пустыми полями,
+        и засорение лога одинаковым предупреждением на каждом опросе.
     """
+    caplog.set_level(logging.DEBUG, logger="BaseLogger")
     callback = AsyncMock()
     handler.register(callback, {})
     api.api_v1.chats.list_messages.return_value = NS(messages=[message()])
+    broken = {"id_i": None, "email": None, "product": None, "last_message": "secret@example.com"}
     await handler._dispatch_safely(NS(items=[chat(1)]))
-    logger = Mock()
-    monkeypatch.setattr("ggselflow.handlers.chat_handler.logger", logger)
 
-    await handler._dispatch_safely(NS(items=[chat(2), {"id_i": "broken"}]))
-    release_dropped_requests(logger)
+    await handler._dispatch_safely(NS(items=[chat(1), chat(2), broken]))
+    await handler._dispatch_safely(NS(items=[chat(1), chat(2), broken]))
     await asyncio.sleep(0)
-    callback.assert_not_awaited()
-    assert handler._seen._state == {1: "first"}
 
-    await handler._dispatch_safely(NS(items=[chat(1), chat(2)]))
-    await asyncio.sleep(0)
     callback.assert_awaited_once()
     assert callback.await_args.args[0].chat_id == 2
+    assert handler._success_iteration == 3
+    assert handler._seen._state == {1: "first", 2: "first"}
+
+    def warnings_():
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and "INVALID_CHAT_ITEM" in r.getMessage()]
+
+    assert len(warnings_()) == 1
+    assert "id_i: None" in warnings_()[0] and "email, id_i, product" in warnings_()[0]
+    assert "secret@example.com" not in caplog.text
+
+    await handler._dispatch_safely(NS(items=[chat(1), chat(2)]))
+    await handler._dispatch_safely(NS(items=[chat(1), chat(2), broken]))
+    assert len(warnings_()) == 2
 
 
 @async_test

@@ -8,7 +8,7 @@ from ggsel_py.tools.handlers import ApiResult
 from ggselflow.enums import EventType, Operation
 from ggselflow.exceptions import ErrorCode, ProjectException
 from ggselflow.api.contexts import ContextCache
-from ggselflow.api.calls import call_ggsel_api, parse_items
+from ggselflow.api.calls import call_ggsel_api
 from ggselflow.typing import EmptySet, EmptyList, ChatItem
 from ggselflow.handlers.handler import Handler
 from ggselflow.handlers.seen_events import SeenEvents, SeenChats
@@ -106,13 +106,14 @@ class ChatHandler(Handler):
         """
         seen_: SeenChats = self._seen
         chats: list[ChatItem] = result.items
-        # Весь снимок разбирается до создания запросов: повреждённый чат не оставит брошенных корутин
-        chats_data = parse_items(
+        # Весь снимок разбирается до создания запросов; повреждённый чат пропускается, не блокируя остальные
+        chats_data = self._parse_snapshot(
             chats,
             ChatData,
             list_code=ErrorCode.INVALID_CHATS_RESPONSE,
             item_code=ErrorCode.INVALID_CHAT_ITEM,
             subject="чатов",
+            id_field="id_i",
         )
 
         chats_info: list[ChatData] = []
