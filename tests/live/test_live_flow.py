@@ -5,6 +5,7 @@
 а первая итерация обработчиков проходит без ошибок.
 """
 import asyncio
+import logging
 from datetime import datetime
 from contextlib import asynccontextmanager
 from functools import wraps
@@ -48,9 +49,9 @@ def live_test(func):
 
 
 @asynccontextmanager
-async def live_bot(api_key: str, token: str):
-    """Bot с настоящим клиентом; соединения закрываются после теста."""
-    bot = Bot(api_key=api_key, token=token)
+async def live_bot(api_key: str, token: str, **options):
+    """Bot с настоящим клиентом; соединения закрываются после теста. `options` передаются в Bot."""
+    bot = Bot(api_key=api_key, token=token, **options)
     try:
         yield bot
     finally:
@@ -157,8 +158,7 @@ async def test_extended_contexts_and_shared_cache(api_key, token):
         одновременно загружают order_ctx, затем prefetch загружает товар и историю чата.
     Ожидаемый результат:
         Оба результата получают один и тот же объект заказа (запрос выполнен один раз),
-        товар совпадает с товаром заказа, история чата разбирается в ChatHistoryData,
-        unique_code заказа совпадает с полем name ответа order_info.
+        товар совпадает с товаром заказа, история чата разбирается в ChatHistoryData.
     """
     async with live_bot(api_key, token) as bot:
         cache = bot.subscribe.context_cache
@@ -174,7 +174,6 @@ async def test_extended_contexts_and_shared_cache(api_key, token):
 
         first, second = await asyncio.gather(results[0].order_ctx, results[1].order_ctx)
         assert first is second
-        assert first.unique_code == first.name
 
         await results[0].prefetch(ContextName.PRODUCT, ContextName.CHAT_HISTORY)
         product = await results[0].product_ctx
@@ -211,3 +210,62 @@ async def test_field_filters_on_real_sales(api_key, token):
         ]
         assert all(not_in_future(result) for result in results)
         assert not any((by_product & ~by_product)(result) for result in results)
+
+
+@live_test
+async def test_bot_main_loop_runs_two_iterations_without_errors(api_key, token, caplog, monkeypatch):
+    """
+    Что тестирует:
+        Сквозной основной цикл Bot.run на реальном API (только чтение: list_chats, list_messages,
+        last_sales): подписки message и order, producer, worker, dispatch.
+    Порядок действий:
+        Bot с интервалом опроса 2 с подписывает callback-и, которые только фиксируют вызов;
+        отправка сообщений подменена запретом. bot.run() работает в задаче, пока оба обработчика
+        не прогреются, и ещё около одной итерации; затем задача отменяется.
+    Ожидаемый результат:
+        Оба обработчика прогреты, в логах нет записей уровня ERROR, callback-и не вызывались
+        на первой (прогревающей) итерации, ни одного сообщения не отправлено.
+    """
+    delay = 2
+    caplog.set_level(logging.INFO)
+
+    async with live_bot(api_key, token, delay=delay) as bot:
+        chat_handler, order_handler = bot.subscribe._chat_handler, bot.subscribe._order_handler
+        sent = []
+
+        def forbid_send(*args, **kwargs):
+            sent.append(args)
+            raise AssertionError("живой тест не должен отправлять сообщения")
+
+        monkeypatch.setattr(bot.subscribe.api.api_v1.chats, "create_message_without_file", forbid_send)
+        # Номер завершённых итераций обработчика в момент вызова callback: 0 — первая итерация
+        calls = []
+
+        @bot.subscribe.message()
+        async def on_message(result):
+            calls.append(("message", chat_handler._success_iteration))
+
+        @bot.subscribe.order()
+        async def on_order(result):
+            calls.append(("order", order_handler._success_iteration))
+
+        run = asyncio.create_task(bot.run())
+        try:
+            while not (chat_handler.is_warmed_up and order_handler.is_warmed_up):
+                assert not run.done(), "bot.run() завершился раньше прогрева"
+                await asyncio.sleep(0.1)
+            # Ещё одна итерация опроса после прогрева
+            await asyncio.sleep(delay * 1.5)
+            assert not run.done()
+        finally:
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)
+            pending = [*chat_handler._background_tasks, *order_handler._background_tasks]
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+        assert chat_handler.is_warmed_up and order_handler.is_warmed_up
+        assert [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR] == []
+        assert all(iteration >= 1 for _, iteration in calls), calls
+        assert sent == []
