@@ -2,7 +2,9 @@
 Фильтры подписок через F (ggselflow/filters/field.py) на реальных моделях результатов.
 """
 import asyncio
+import gc
 import re
+import warnings
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -181,6 +183,71 @@ def test_operator_combinations_still_work_with_registration(dispatcher):
     (_, registered), = dispatcher._order_handler._register_function
 
     assert [registered(sale(1, price=price)) for price in (100, 700, 1500)] == [False, True, False]
+
+
+@pytest.mark.parametrize("build", [
+    lambda: F.order_ctx.amount > 0,
+    lambda: F.product_ctx == 1,
+    lambda: F.chat_history_ctx.messages.contains(1),
+    lambda: F.unique_code_ctx.is_missing(),
+    lambda: F.is_missing(),
+], ids=["order_ctx", "product_ctx", "chat_history_ctx", "is_missing", "empty-is_missing"])
+def test_lazy_context_paths_fail_at_declaration(build):
+    """
+    Что тестирует:
+        Запрет путей фильтра через ленивые контексты (*_ctx) и пустого пути is_missing.
+    Порядок действий:
+        Объявляет фильтры по order_ctx, product_ctx, chat_history_ctx, unique_code_ctx и F.is_missing().
+    Ожидаемый результат:
+        ValidationException с кодом INVALID_FILTER при объявлении.
+    Что предотвращает:
+        Фильтр, который никогда не совпадает и оставляет неожиданную корутину async-свойства.
+    """
+    with pytest.raises(ValidationException) as caught:
+        build()
+    assert caught.value.code == "INVALID_FILTER"
+
+
+@async_test
+async def test_async_property_in_filter_path_is_closed_and_logged(dispatcher, monkeypatch):
+    """
+    Что тестирует:
+        Значение-awaitable на пути фильтра во время проверки события (async-свойство без суффикса _ctx).
+    Порядок действий:
+        Подписывает callback с фильтром по async-свойству, уведомляет обработчик результатом,
+        собирает мусор и перехватывает предупреждения; is_missing по тому же пути и условие по полю
+        с Future (awaitable, но не корутина) вызываются напрямую.
+    Ожидаемый результат:
+        Callback не вызывается, ошибка фильтра логируется с кодом INVALID_FILTER, корутина закрыта:
+        RuntimeWarning «coroutine ... was never awaited» нет.
+    Что предотвращает:
+        Молчаливое несовпадение фильтра и шум RuntimeWarning из-за брошенной корутины.
+    """
+    class LazyResult(OrderHandlerResult):
+        @property
+        async def lazy(self):
+            return 1
+
+    logger = Mock()
+    monkeypatch.setattr("ggselflow.handlers.handler.logger", logger)
+    callback = AsyncMock()
+    dispatcher.order(F.lazy > 0)(callback)
+    result = LazyResult(result_api=invoice())
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        dispatcher._order_handler._notify([result])
+        with pytest.raises(ValidationException) as error:
+            F.lazy.is_missing()(result)
+        with pytest.raises(ValidationException):
+            (F.pending == 1)({"pending": asyncio.get_running_loop().create_future()})
+        gc.collect()
+    await asyncio.sleep(0)
+
+    callback.assert_not_awaited()
+    assert error.value.code == "INVALID_FILTER"
+    assert "[INVALID_FILTER]" in logger.exception.call_args.args[0]
+    assert not [warning for warning in caught if "never awaited" in str(warning.message)]
 
 
 def test_legacy_mapping_and_kwargs_are_kept():

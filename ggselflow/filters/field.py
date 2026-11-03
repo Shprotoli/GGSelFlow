@@ -13,10 +13,12 @@
 Путь сначала ищется в самом результате (``F.message``, ``F.chat``, ``F.chat_id``),
 затем в его ``result_api`` (``F.product.id`` у продажи, ``F.date_written`` у сообщения).
 Отсутствующее поле не совпадает ни с одним условием, кроме :py:meth:`Field.is_missing`.
+Ленивые контексты (``order_ctx`` и другие ``*_ctx``) загружаются асинхронно и в фильтрах недоступны:
+их проверяют внутри callback (``if (await result.order_ctx).amount > 0: ...``).
 """
 import operator
 import re
-from inspect import iscoroutinefunction
+from inspect import iscoroutine, iscoroutinefunction, isawaitable
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Hashable, Mapping
 from typing import Any
@@ -133,19 +135,38 @@ def _get(value: Any, name: str) -> Any:
     return getattr(value, name, MISSING)
 
 
+def _reject_awaitable(value: Any, name: str) -> Any:
+    """
+    Не даёт фильтру сравнивать awaitable (async-свойство) с ожидаемым значением: такое условие
+    никогда не совпадёт, а неожиданная корутина вызовет RuntimeWarning. Корутина закрывается.
+    """
+    if isawaitable(value):
+        if iscoroutine(value):
+            value.close()
+        raise ValidationException(
+            f"Поле {name} асинхронное и не может проверяться фильтром: проверяйте его внутри callback.",
+            code=ErrorCode.INVALID_FILTER,
+        )
+    return value
+
+
 def resolve(result: Any, path: tuple[str, ...]) -> Any:
-    """Возвращает значение по пути атрибутов/ключей или :data:`MISSING`."""
+    """
+    Возвращает значение по пути атрибутов/ключей или :data:`MISSING`.
+
+    :raises ValidationException: значение на пути — awaitable (код ``INVALID_FILTER``).
+    """
     head, *tail = path
-    value = _get(result, head)
+    value = _reject_awaitable(_get(result, head), head)
     if value is MISSING:
         # Короткий путь к данным API: F.product.id вместо F.result_api.product.id
         result_api = _get(result, "result_api")
-        value = MISSING if result_api is MISSING else _get(result_api, head)
+        value = MISSING if result_api is MISSING else _reject_awaitable(_get(result_api, head), head)
 
     for name in tail:
         if value is MISSING:
             break
-        value = _get(value, name)
+        value = _reject_awaitable(_get(value, name), name)
     return value
 
 
@@ -194,12 +215,24 @@ class Field:
     __hash__ = None
     __bool__ = _reject_bool
 
-    def _condition(self, check: Callable[[Any], bool], description: str) -> FieldCondition:
+    def _validated_path(self) -> tuple[str, ...]:
+        """Проверяет путь при объявлении фильтра: он не пуст и не проходит через ленивый контекст."""
         if not self.path:
             raise ValidationException(
                 "Фильтр поля должен указывать путь, например F.chat.product.",
                 code=ErrorCode.INVALID_FILTER,
             )
+        for name in self.path:
+            if name.endswith("_ctx"):
+                raise ValidationException(
+                    f"Ленивый контекст {name} загружается асинхронно и недоступен в фильтре: "
+                    f"проверяйте его внутри callback, например `(await result.{name})`.",
+                    code=ErrorCode.INVALID_FILTER,
+                )
+        return self.path
+
+    def _condition(self, check: Callable[[Any], bool], description: str) -> FieldCondition:
+        self._validated_path()
         return FieldCondition(self, check, description)
 
     def _compare(self, compare: Callable[[Any, Any], bool], symbol: str, expected: Any) -> FieldCondition:
@@ -276,7 +309,7 @@ class Field:
 
     def is_missing(self) -> Filter:
         """Поле отсутствует в результате или равно ``None``."""
-        path = self.path
+        path = self._validated_path()
         return Predicate(lambda result: resolve(result, path) in (MISSING, None))
 
 
