@@ -150,18 +150,18 @@ async def test_dispatch_warms_up_notifies_changed_chat_and_syncs_cache(handler, 
     handler.register(callback, {})
     api.api_v1.chats.list_messages.return_value = NS(messages=[message(1, "old")])
 
-    await handler._dispatch(NS(items=[chat()]))
+    await handler._dispatch_safely(NS(items=[chat()]))
     await asyncio.sleep(0)
     callback.assert_not_awaited()
     assert handler.is_warmed_up
 
     api.api_v1.chats.list_messages.return_value = NS(messages=[message(2)])
-    await handler._dispatch(NS(items=[chat(last_message="next")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="next")]))
     await asyncio.sleep(0)
     callback.assert_awaited_once()
     assert callback.await_args.args[0].message == "hello"
 
-    await handler._dispatch(NS(items=[]))
+    await handler._dispatch_safely(NS(items=[]))
     assert handler._cache.get(1) is None
 
 
@@ -178,13 +178,13 @@ async def test_dispatch_removes_failed_chat_from_cache_for_retry(handler, api):
         Вечную потерю сообщений после временно повреждённого ответа API.
     """
     api.api_v1.chats.list_messages.return_value = NS()
-    await handler._dispatch(NS(items=[chat()]))
+    await handler._dispatch_safely(NS(items=[chat()]))
 
     assert handler._cache.get(1) is None
     assert not handler.is_warmed_up
 
     api.api_v1.chats.list_messages.return_value = NS(messages=[message()])
-    await handler._dispatch(NS(items=[chat()]))
+    await handler._dispatch_safely(NS(items=[chat()]))
     assert api.api_v1.chats.list_messages.await_count == 2
 
 
@@ -204,7 +204,7 @@ async def test_dispatch_recovers_backup_on_invalid_chat_snapshot(handler):
     handler._cache.backup_state()
     handler._cache.add(1, "changed")
 
-    await handler._dispatch(NS())
+    await handler._dispatch_safely(NS())
 
     assert handler._cache.get(1) == "saved"
 
@@ -252,14 +252,14 @@ async def test_message_request_failure_rolls_back_marker_and_delivers_on_next_po
         NS(messages=[message(2, "after retry")]),
     ]
 
-    await handler._dispatch(NS(items=[chat(last_message="old")]))
-    await handler._dispatch(NS(items=[chat(last_message="new")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="old")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="new")]))
     await asyncio.sleep(0)
     callback.assert_not_awaited()
     assert handler._cache.get(1) == "old"
 
-    await handler._dispatch(NS(items=[chat(last_message="new")]))
-    await handler._dispatch(NS(items=[chat(last_message="new")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="new")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="new")]))
     await asyncio.sleep(0)
     callback.assert_awaited_once()
     assert callback.await_args.args[0].message == "after retry"
@@ -297,17 +297,17 @@ async def test_invalid_chat_in_snapshot_rolls_back_new_markers_of_valid_chats(ha
     callback = AsyncMock()
     handler.register(callback, {})
     api.api_v1.chats.list_messages.return_value = NS(messages=[message()])
-    await handler._dispatch(NS(items=[chat(1)]))
+    await handler._dispatch_safely(NS(items=[chat(1)]))
     logger = Mock()
     monkeypatch.setattr("ggselflow.handlers.chat_handler.logger", logger)
 
-    await handler._dispatch(NS(items=[chat(2), {"id_i": "broken"}]))
+    await handler._dispatch_safely(NS(items=[chat(2), {"id_i": "broken"}]))
     release_dropped_requests(logger)
     await asyncio.sleep(0)
     callback.assert_not_awaited()
     assert handler._cache._state == {1: "first"}
 
-    await handler._dispatch(NS(items=[chat(1), chat(2)]))
+    await handler._dispatch_safely(NS(items=[chat(1), chat(2)]))
     await asyncio.sleep(0)
     callback.assert_awaited_once()
     assert callback.await_args.args[0].chat_id == 2
@@ -334,7 +334,7 @@ async def test_invalid_chat_does_not_leave_unawaited_message_requests(handler, a
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        await handler._dispatch(NS(items=[chat(1), {"id_i": "broken"}]))
+        await handler._dispatch_safely(NS(items=[chat(1), {"id_i": "broken"}]))
         release_dropped_requests(logger)
 
     assert not [warning for warning in caught if "never awaited" in str(warning.message)]
@@ -359,11 +359,11 @@ async def test_unread_messages_from_before_start_are_not_delivered_again(handler
     list_messages = api.api_v1.chats.list_messages
 
     list_messages.return_value = NS(messages=[message(1, "до запуска")])
-    await handler._dispatch(NS(items=[chat(last_message="a")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="a")]))
     list_messages.return_value = NS(messages=[message(1, "до запуска"), message(2, "второе")])
-    await handler._dispatch(NS(items=[chat(last_message="b")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="b")]))
     list_messages.return_value = NS(messages=[message(3, "третье"), message(2, "второе"), message(1, "до запуска")])
-    await handler._dispatch(NS(items=[chat(last_message="c")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="c")]))
     await asyncio.sleep(0)
 
     assert [call.args[0].message for call in callback.await_args_list] == ["второе", "третье"]
@@ -385,8 +385,8 @@ async def test_chat_that_appears_after_start_is_delivered_without_warm_up(handle
     handler.register(callback, {})
     api.api_v1.chats.list_messages.return_value = NS(messages=[message(7, "новое")])
 
-    await handler._dispatch(NS(items=[]))
-    await handler._dispatch(NS(items=[chat()]))
+    await handler._dispatch_safely(NS(items=[]))
+    await handler._dispatch_safely(NS(items=[chat()]))
     await asyncio.sleep(0)
 
     callback.assert_awaited_once()
@@ -411,8 +411,8 @@ async def test_debug_mode_delivers_unread_messages_on_start_once(api):
     handler.register(callback, {})
     api.api_v1.chats.list_messages.return_value = NS(messages=[message(1, "a"), message(2, "b")])
 
-    await handler._dispatch(NS(items=[chat(last_message="x")]))
-    await handler._dispatch(NS(items=[chat(last_message="y")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="x")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="y")]))
     await asyncio.sleep(0)
 
     assert [call.args[0].message for call in callback.await_args_list] == ["a", "b"]
@@ -442,13 +442,13 @@ async def test_failed_chat_does_not_discard_messages_of_other_chats(handler, api
 
     list_messages.side_effect = messages
 
-    await handler._dispatch(NS(items=[]))
-    await handler._dispatch(NS(items=[chat(1), chat(2)]))
+    await handler._dispatch_safely(NS(items=[]))
+    await handler._dispatch_safely(NS(items=[chat(1), chat(2)]))
     await asyncio.sleep(0)
     assert [call.args[0].message for call in callback.await_args_list] == ["chat 2"]
     assert handler._cache.get(1) is None and handler._cache.get(2) == "first"
 
-    await handler._dispatch(NS(items=[chat(1), chat(2)]))
+    await handler._dispatch_safely(NS(items=[chat(1), chat(2)]))
     await asyncio.sleep(0)
     assert [call.args[0].message for call in callback.await_args_list] == ["chat 2", "chat 1"]
     assert list_messages.await_count == 3
@@ -471,10 +471,10 @@ async def test_chat_read_by_seller_and_reopened_delivers_only_new_message(handle
     list_messages = api.api_v1.chats.list_messages
 
     list_messages.return_value = NS(messages=[message(1, "старое")])
-    await handler._dispatch(NS(items=[chat(last_message="a")]))
-    await handler._dispatch(NS(items=[]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="a")]))
+    await handler._dispatch_safely(NS(items=[]))
     list_messages.return_value = NS(messages=[message(2, "новое")])
-    await handler._dispatch(NS(items=[chat(last_message="b")]))
+    await handler._dispatch_safely(NS(items=[chat(last_message="b")]))
     await asyncio.sleep(0)
 
     callback.assert_awaited_once()
@@ -500,9 +500,9 @@ async def test_message_id_marks_are_bounded_and_startup_chat_without_messages_is
     list_messages = api.api_v1.chats.list_messages
 
     list_messages.return_value = NS(messages=[])
-    await handler._dispatch(NS(items=[chat(1, last_message="a")]))
+    await handler._dispatch_safely(NS(items=[chat(1, last_message="a")]))
     list_messages.side_effect = lambda id_i, newer: NS(messages=[message(id_i * 10, f"chat {id_i}")])
-    await handler._dispatch(NS(items=[chat(1, last_message="b"), chat(2)]))
+    await handler._dispatch_safely(NS(items=[chat(1, last_message="b"), chat(2)]))
     await asyncio.sleep(0)
 
     assert sorted(call.args[0].message for call in callback.await_args_list) == ["chat 1", "chat 2"]
@@ -524,4 +524,4 @@ async def test_cancelled_message_request_cancels_dispatch(handler, api):
     api.api_v1.chats.list_messages.side_effect = asyncio.CancelledError()
 
     with pytest.raises(asyncio.CancelledError):
-        await handler._dispatch(NS(items=[chat()]))
+        await handler._dispatch_safely(NS(items=[chat()]))

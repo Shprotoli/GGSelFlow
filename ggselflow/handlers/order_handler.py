@@ -2,11 +2,11 @@ from ggsel_py.tools.handlers import ApiResult
 
 from ggselflow.enums import EventType, Operation
 from ggselflow.exceptions import ErrorCode
-from ggselflow.api.calls import parse_items, to_project_exception
+from ggselflow.api.calls import parse_items
 from ggselflow.typing import EmptyList, InvoiceItem
 from ggselflow.logger.loggers import GLogger, TimeLogger
 from ggselflow.handlers.cache import OrderCache
-from ggselflow.handlers.handler import Handler, RECOVERABLE_ERRORS
+from ggselflow.handlers.handler import Handler
 from ggselflow.models import OrderHandlerResult
 from ggselflow.models.api import InvoiceData
 
@@ -59,25 +59,18 @@ class OrderHandler(Handler):
         logger.debug(
             f"Количество новых заказов {len(results_api)}")
 
-    async def _dispatch(self, result: ApiResult):
-        try:
-            with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
-                results_api: list[InvoiceData] = []
+    async def _dispatch(self, result: ApiResult) -> int:
+        with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
+            results_api: list[InvoiceData] = []
 
-                # Внутри функции меняется `results_api`!!!
-                self._collect_new_sales(result, results_api=results_api)
+            # Внутри функции меняется `results_api`!!!
+            self._collect_new_sales(result, results_api=results_api)
 
-                contexts = [
-                    self._bind_result(OrderHandlerResult(result_api=sale))
-                    for sale in results_api
-                ]
+            contexts = [
+                self._bind_result(OrderHandlerResult(result_api=sale))
+                for sale in results_api
+            ]
 
-                if self.is_warmed_up:
-                    self._notify(contexts)
-        except RECOVERABLE_ERRORS as error:
-            self._recover_after_error(
-                to_project_exception(error, operation=self.HANDLER_TITLE),
-                logger,
-            )
-        else:
-            self._finish_iteration()
+            if self.is_warmed_up:
+                self._notify(contexts)
+        return 1

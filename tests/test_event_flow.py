@@ -315,7 +315,7 @@ async def test_cancelled_dispatch_restores_cache(api):
         Потерю события: маркер необработанной продажи остался бы в кэше и подавил бы её навсегда.
     """
     handler = OrderHandler(api.api_v1.orders.last_sales, {}, api, OrderCache())
-    await handler._dispatch(NS(sales=[invoice(1)]))
+    await handler._dispatch_safely(NS(sales=[invoice(1)]))
     blocked = asyncio.Event()
 
     async def blocking_dispatch(result):

@@ -1,9 +1,11 @@
 import asyncio
+import logging
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import pytest
 
+from ggselflow.exceptions import ResponseValidationException
 from ggselflow.handlers.cache import OrderCache
 from ggselflow.handlers.order_handler import OrderHandler
 from ggselflow.models.api import InvoiceData
@@ -72,17 +74,17 @@ async def test_dispatch_warms_up_and_notifies_only_new_sale(handler):
     callback = AsyncMock()
     handler.register(callback, {})
 
-    await handler._dispatch(NS(sales=[invoice()]))
+    await handler._dispatch_safely(NS(sales=[invoice()]))
     await asyncio.sleep(0)
     callback.assert_not_awaited()
 
-    await handler._dispatch(NS(sales=[invoice(2)]))
+    await handler._dispatch_safely(NS(sales=[invoice(2)]))
     await asyncio.sleep(0)
     callback.assert_awaited_once()
     assert callback.await_args.args[0].chat_id == 2
     assert handler._cache.get(1) == "first"
 
-    await handler._dispatch(NS(sales=[invoice(2)]))
+    await handler._dispatch_safely(NS(sales=[invoice(2)]))
     await asyncio.sleep(0)
     callback.assert_awaited_once()
 
@@ -103,7 +105,7 @@ async def test_dispatch_recovers_cache_on_invalid_sales_snapshot(handler):
     handler._cache.backup_state()
     handler._cache.add(1, "changed")
 
-    await handler._dispatch(NS())
+    await handler._dispatch_safely(NS())
 
     assert handler._cache.get(1) == "saved"
 
@@ -123,8 +125,8 @@ async def test_dispatch_reuses_context_filter_for_orders(handler):
     callback = AsyncMock()
     handler.register(callback, {"invoice_id": 3})
 
-    await handler._dispatch(NS(sales=[invoice()]))
-    await handler._dispatch(NS(sales=[invoice(2), invoice(3)]))
+    await handler._dispatch_safely(NS(sales=[invoice()]))
+    await handler._dispatch_safely(NS(sales=[invoice(2), invoice(3)]))
     await asyncio.sleep(0)
 
     callback.assert_awaited_once()
@@ -148,12 +150,12 @@ async def test_invalid_first_snapshot_is_not_counted_as_warm_up(handler):
     callback = AsyncMock()
     handler.register(callback, {})
 
-    await handler._dispatch(NS(sales=[invoice(1), {"invoice_id": 2}]))
+    await handler._dispatch_safely(NS(sales=[invoice(1), {"invoice_id": 2}]))
     assert not handler.is_warmed_up
     assert handler._cache._state == {}
 
-    await handler._dispatch(NS(sales=[invoice(1)]))
-    await handler._dispatch(NS(sales=[invoice(1), invoice(2)]))
+    await handler._dispatch_safely(NS(sales=[invoice(1)]))
+    await handler._dispatch_safely(NS(sales=[invoice(1), invoice(2)]))
     await asyncio.sleep(0)
 
     callback.assert_awaited_once()
@@ -177,15 +179,48 @@ async def test_invalid_sale_after_warm_up_rolls_back_new_sale_for_redelivery(han
     """
     callback = AsyncMock()
     handler.register(callback, {})
-    await handler._dispatch(NS(sales=[invoice(1)]))
+    await handler._dispatch_safely(NS(sales=[invoice(1)]))
 
-    await handler._dispatch(NS(sales=[invoice(2), {"invoice_id": "broken"}]))
+    await handler._dispatch_safely(NS(sales=[invoice(2), {"invoice_id": "broken"}]))
     await asyncio.sleep(0)
     callback.assert_not_awaited()
     assert handler._cache._state == {1: "first"}
 
-    await handler._dispatch(NS(sales=[invoice(1), invoice(2)]))
-    await handler._dispatch(NS(sales=[invoice(1), invoice(2)]))
+    await handler._dispatch_safely(NS(sales=[invoice(1), invoice(2)]))
+    await handler._dispatch_safely(NS(sales=[invoice(1), invoice(2)]))
     await asyncio.sleep(0)
     callback.assert_awaited_once()
     assert callback.await_args.args[0].chat_id == 2
+
+
+@async_test
+async def test_dispatch_safely_owns_iteration_outcome_and_keeps_log_text(handler, caplog):
+    """
+    Что тестирует:
+        Общую обвязку итерации в Handler._dispatch_safely: _dispatch только обрабатывает снимок.
+    Порядок действий:
+        Вызывает OrderHandler._dispatch на корректном и повреждённом снимке, затем _dispatch_safely
+        на повреждённом снимке после прогрева, перехватывая лог.
+    Ожидаемый результат:
+        _dispatch возвращает приращение 1 и сам не прогревает обработчик, ошибку не перехватывает;
+        _dispatch_safely восстанавливает кэш и пишет прежний текст от имени модуля order_handler.
+    Что предотвращает:
+        Расхождение копий try/except/_finish_iteration в обработчиках и изменение текста логов.
+    """
+    caplog.set_level(logging.ERROR, logger="BaseLogger")
+
+    assert await handler._dispatch(NS(sales=[invoice(1)])) == 1
+    assert not handler.is_warmed_up
+    with pytest.raises(ResponseValidationException):
+        await handler._dispatch(NS(sales=None))
+
+    handler._cache.recover()
+    await handler._dispatch_safely(NS(sales=[invoice(1)]))
+    await handler._dispatch_safely(NS(sales=[invoice(2), {}]))
+
+    assert handler._success_iteration == 1
+    assert handler._cache._state == {1: "first"}
+    assert [record.getMessage() for record in caplog.records] == [
+        "[GLogger | ggselflow.handlers.order_handler]: Не удалось обработать событие "
+        "[INVALID_SALE_ITEM]. | ResponseValidationException",
+    ]

@@ -12,9 +12,9 @@ from ggselflow.exceptions import (
     ResponseValidationException,
 )
 from ggselflow.api.contexts import ContextCache
-from ggselflow.api.calls import call_ggsel_api, parse_items, to_project_exception
+from ggselflow.api.calls import call_ggsel_api, parse_items
 from ggselflow.typing import EmptySet, EmptyList, ChatItem
-from ggselflow.handlers.handler import Handler, RECOVERABLE_ERRORS
+from ggselflow.handlers.handler import Handler
 from ggselflow.handlers.cache import Cache, ChatCache
 from ggselflow.logger.loggers import GLogger, TimeLogger
 from ggselflow.models import MessageHandlerResult
@@ -246,43 +246,38 @@ class ChatHandler(Handler):
         self._notify(self._select_new_messages(invoice_id, contexts))
         return True
 
-    async def _dispatch(self, result: ApiResult):
+    async def _dispatch(self, result: ApiResult) -> int:
         cache_: ChatCache = self._cache
 
-        try:
-            with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
-                last_events_invoice_ids = set()
-                new_events_invoice_ids = []
-                state_before = cache_.snapshot()
+        with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
+            last_events_invoice_ids = set()
+            new_events_invoice_ids = []
+            state_before = cache_.snapshot()
 
-                # Внутри функции меняется `last_events_invoice_ids` и `new_events_invoice_ids`!!!
-                chats_info, messages_tasks = self._prepare_new_chat_requests(
-                    result,
-                    last_events=last_events_invoice_ids,
-                    new_events=new_events_invoice_ids,
-                )
-                self._remember_startup_chats(last_events_invoice_ids)
-
-                # Чаты обрабатываются независимо: сбой одного не отменяет уже полученные сообщения других
-                processed = await gather(*(
-                    self._process_chat(invoice_id, chat, request)
-                    for invoice_id, chat, request in zip(new_events_invoice_ids, chats_info, messages_tasks)
-                ))
-                retry_invoice_ids = {
-                    invoice_id
-                    for invoice_id, is_processed in zip(new_events_invoice_ids, processed)
-                    if not is_processed
-                }
-
-                # Маркер чата откатывается к прежнему значению, чтобы следующий опрос запросил его снова
-                for invoice_id in retry_invoice_ids:
-                    cache_.rollback_key(invoice_id, state_before)
-
-                cache_.sync_state(last_events_invoice_ids)
-        except RECOVERABLE_ERRORS as error:
-            self._recover_after_error(
-                to_project_exception(error, operation=self.HANDLER_TITLE),
-                logger,
+            # Внутри функции меняется `last_events_invoice_ids` и `new_events_invoice_ids`!!!
+            chats_info, messages_tasks = self._prepare_new_chat_requests(
+                result,
+                last_events=last_events_invoice_ids,
+                new_events=new_events_invoice_ids,
             )
-        else:
-            self._finish_iteration(increment=0 if retry_invoice_ids else 1)
+            self._remember_startup_chats(last_events_invoice_ids)
+
+            # Чаты обрабатываются независимо: сбой одного не отменяет уже полученные сообщения других
+            processed = await gather(*(
+                self._process_chat(invoice_id, chat, request)
+                for invoice_id, chat, request in zip(new_events_invoice_ids, chats_info, messages_tasks)
+            ))
+            retry_invoice_ids = {
+                invoice_id
+                for invoice_id, is_processed in zip(new_events_invoice_ids, processed)
+                if not is_processed
+            }
+
+            # Маркер чата откатывается к прежнему значению, чтобы следующий опрос запросил его снова
+            for invoice_id in retry_invoice_ids:
+                cache_.rollback_key(invoice_id, state_before)
+
+            cache_.sync_state(last_events_invoice_ids)
+
+        # Итерация с чатами для повторного запроса не считается успешным прогревом
+        return 0 if retry_invoice_ids else 1

@@ -73,7 +73,7 @@ async def test_chat_handler_first_iteration(api_key, token):
         for chat in result.items:
             ChatData.model_validate(chat)
 
-        await handler._dispatch(result)
+        await handler._dispatch_safely(result)
         assert handler.is_warmed_up
 
 
@@ -93,7 +93,7 @@ async def test_order_handler_first_iteration(api_key, token):
         for sale in result.sales:
             InvoiceData.model_validate(sale)
 
-        await handler._dispatch(result)
+        await handler._dispatch_safely(result)
         assert handler.is_warmed_up
 
 

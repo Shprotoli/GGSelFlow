@@ -251,8 +251,8 @@ async def test_order_handler_binds_results_to_bot_context_cache():
         products.append(await result.product_ctx)
 
     handler.register(callback, {})
-    await handler._dispatch(NS(sales=[]))
-    await handler._dispatch(NS(sales=[invoice(1), invoice(2)]))
+    await handler._dispatch_safely(NS(sales=[]))
+    await handler._dispatch_safely(NS(sales=[invoice(1), invoice(2)]))
     while len(products) < 2:
         await asyncio.sleep(0)
 

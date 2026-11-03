@@ -235,3 +235,23 @@ def test_logging_config_raises_http_client_loggers_to_warning():
     assert config.LOGGING_CONFIG["root"]["level"] == "INFO"
     assert config.LOGGING_CONFIG["loggers"]["httpx"]["level"] == "WARNING"
     assert config.LOGGING_CONFIG["loggers"]["httpcore"]["level"] == "WARNING"
+
+
+def test_log_project_error_converts_and_logs_code():
+    """
+    Что тестирует:
+        Общий помощник log_project_error (приведение к ProjectException и лог с кодом).
+    Порядок действий:
+        Передаёт низкоуровневую ошибку httpx и mock-логгер.
+    Ожидаемый результат:
+        Возвращается ExternalServiceException с операцией; в лог — `<сообщение> [<код>].` и сама ошибка проекта.
+    Что предотвращает:
+        Расхождение формата сообщений об ошибках в Handler и EventLoop.
+    """
+    from ggselflow.api.calls import log_project_error
+
+    logger = Mock()
+    error = log_project_error(logger, "Не удалось получить событие", httpx.ConnectError("x"), operation="event_update")
+
+    assert error.code == "EXTERNAL_SERVICE_ERROR" and error.context == {"operation": "event_update"}
+    logger.exception.assert_called_once_with("Не удалось получить событие [EXTERNAL_SERVICE_ERROR].", error)

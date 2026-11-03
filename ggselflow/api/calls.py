@@ -104,6 +104,19 @@ def to_project_exception(error: Exception, *, operation: str) -> ProjectExceptio
     )
 
 
+def log_project_error(log: Any, message: str, error: Exception, *, operation: str) -> ProjectException:
+    """
+    Приводит ошибку к :py:class:`ProjectException` и пишет её в лог как ``<message> [<code>].``
+
+    В лог попадают только безопасное сообщение, код и тип исключения (см. :py:meth:`GLogger.exception`).
+
+    :param log: :py:class:`ggselflow.logger.loggers.GLogger`, от имени которого пишется сообщение.
+    """
+    project_error = to_project_exception(error, operation=operation)
+    log.exception(f"{message} [{project_error.code}].", project_error)
+    return project_error
+
+
 async def call_ggsel_api(operation: str, request: Awaitable[T]) -> T:
     """Выполняет запрос и заменяет техническую ошибку исключением проекта."""
     try:

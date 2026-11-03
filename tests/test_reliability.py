@@ -202,7 +202,7 @@ async def test_order_handler_restores_cache_for_invalid_sales_collection():
     handler._cache.backup_state()
     handler._cache.add(1, "changed")
 
-    await handler._dispatch(NS(sales=None))
+    await handler._dispatch_safely(NS(sales=None))
 
     assert handler._cache.get(1) == "saved"
 

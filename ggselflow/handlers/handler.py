@@ -12,7 +12,7 @@ from ggselflow.enums import EventType, Operation
 from ggselflow.api.contexts import ContextCache
 from ggselflow.filters.field import Filter, as_filter, combine
 from ggselflow.handlers.cache import Cache
-from ggselflow.api.calls import call_ggsel_api, to_project_exception
+from ggselflow.api.calls import call_ggsel_api, log_project_error, to_project_exception
 from ggselflow.exceptions import (
     ErrorCode,
     InvalidStateException,
@@ -51,6 +51,8 @@ class Handler(ABC):
         self.api = api_master
 
         self._cache = cache
+        # Логгер модуля конкретного обработчика: от его имени пишутся ошибки разбора ответа итерации
+        self._logger = GLogger(type(self).__module__)
         # Общий кэш ленивых контекстов результатов (order_ctx, product_ctx, ...) этого Bot
         self._context_cache = context_cache
         # Начало текущей итерации обработки по часам `_context_cache`: момент обнаружения её событий
@@ -137,13 +139,11 @@ class Handler(ABC):
                 try:
                     matches = filter_(context)
                 except Exception as error:
-                    project_error = to_project_exception(
+                    log_project_error(
+                        logger,
+                        "Не удалось применить фильтр callback",
                         error,
                         operation=Operation.CALLBACK_FILTER,
-                    )
-                    logger.exception(
-                        f"Не удалось применить фильтр callback [{project_error.code}].",
-                        project_error,
                     )
                     continue
 
@@ -179,9 +179,11 @@ class Handler(ABC):
             logger_instance: GLogger,
     ):
         """Логирует безопасную диагностическую информацию и восстанавливает кэш."""
-        logger_instance.exception(
-            f"Не удалось обработать событие [{error.code}].",
+        log_project_error(
+            logger_instance,
+            "Не удалось обработать событие",
             error,
+            operation=self.HANDLER_TITLE,
         )
         self._cache.recover()
 
@@ -198,20 +200,33 @@ class Handler(ABC):
             ) from error
 
     async def _dispatch_safely(self, result: ApiResult):
-        """Обертка над `_dispatch`, которая обернуто в try-except"""
+        """
+        Выполняет итерацию `_dispatch` и фиксирует её исход.
+
+        - Успех: :py:meth:`_finish_iteration` с приращением, которое вернул `_dispatch`.
+        - Ошибка: лог с кодом и восстановление кэша; опрос продолжается.
+        - Отмена: восстановление кэша и проброс ``CancelledError``.
+        """
         # Снимок событий уже получен: контексты, загрузка которых начнётся дальше, не старше событий
         self._detected_at = None if self._context_cache is None else self._context_cache.now()
         try:
-            await self._dispatch(result)
+            increment = await self._dispatch(result)
         except CancelledError:
             # Незавершённая итерация не должна оставить кэш с маркерами необработанных событий
             self._cache.recover()
             raise
+        except RECOVERABLE_ERRORS as error:
+            self._recover_after_error(
+                to_project_exception(error, operation=self.HANDLER_TITLE),
+                self._logger,
+            )
         except Exception as error:
             self._recover_after_error(
                 to_project_exception(error, operation=self.HANDLER_TITLE),
                 logger,
             )
+        else:
+            self._finish_iteration(increment)
 
     async def _run_callback(self, func: Callable, context: Any) -> None:
         """Обертка над вызовом функции которая была обернута в `@bot.subscribe` с обработкой исключений"""
@@ -226,12 +241,20 @@ class Handler(ABC):
         except CancelledError:
             raise
         except Exception as error:
-            project_error = to_project_exception(error, operation=Operation.CALLBACK)
-            logger.exception(
-                f"Callback обработчика завершился с ошибкой [{project_error.code}].",
-                project_error,
+            log_project_error(
+                logger,
+                "Callback обработчика завершился с ошибкой",
+                error,
+                operation=Operation.CALLBACK,
             )
 
     @abstractmethod
-    async def _dispatch(self, result: ApiResult):
-        pass
+    async def _dispatch(self, result: ApiResult) -> int:
+        """
+        Обрабатывает снимок событий одной итерации опроса.
+
+        Ошибки не перехватываются: их обрабатывает :py:meth:`_dispatch_safely`.
+
+        :return: Приращение счётчика успешных итераций (``0`` — итерация не считается прогревом).
+        """
+        raise NotImplementedError

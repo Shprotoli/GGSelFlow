@@ -3,7 +3,7 @@ from typing import Callable
 
 from ggselflow.enums import Operation
 from ggselflow.settings import RESULT_QUEUE_SIZE, validate_delay
-from ggselflow.api.calls import to_project_exception
+from ggselflow.api.calls import log_project_error
 from ggselflow.handlers.handler import Handler
 from ggselflow.logger.loggers import GLogger
 
@@ -110,20 +110,22 @@ class EventLoop:
                 logger.warning("Запрос обработчика был отменён.")
                 self._restore_handler(dispatch_func, task_queue_)
             except Exception as error:
-                project_error = to_project_exception(error, operation=Operation.EVENT_UPDATE)
-                logger.exception(
-                    f"Не удалось получить событие [{project_error.code}].",
-                    project_error,
+                log_project_error(
+                    logger,
+                    "Не удалось получить событие",
+                    error,
+                    operation=Operation.EVENT_UPDATE,
                 )
                 self._restore_handler(dispatch_func, task_queue_)
             else:
                 try:
                     dispatch_func(result, task_queue_)
                 except Exception as error:
-                    project_error = to_project_exception(error, operation=Operation.EVENT_DISPATCH)
-                    logger.exception(
-                        f"Не удалось запустить обработку события [{project_error.code}].",
-                        project_error,
+                    log_project_error(
+                        logger,
+                        "Не удалось запустить обработку события",
+                        error,
+                        operation=Operation.EVENT_DISPATCH,
                     )
                     self._restore_handler(dispatch_func, task_queue_)
             finally:
@@ -226,8 +228,9 @@ class EventLoop:
         except CancelledError:
             return
         if error is not None:
-            project_error = to_project_exception(error, operation=Operation.RESULT_QUEUE)
-            logger.exception(
-                f"Не удалось передать результат в очередь [{project_error.code}].",
-                project_error,
+            log_project_error(
+                logger,
+                "Не удалось передать результат в очередь",
+                error,
+                operation=Operation.RESULT_QUEUE,
             )
