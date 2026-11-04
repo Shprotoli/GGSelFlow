@@ -65,6 +65,8 @@ def pytest_collection_modifyitems(config, items):
 def isolate(monkeypatch):
     """Заменяет `isolate` из tests/conftest.py: глобальное состояние сбрасывается, но сеть разрешена."""
     monkeypatch.setattr(gg_globals, "ggsel_api", None, raising=False)
+    monkeypatch.setattr(gg_globals, "ggsel", None, raising=False)
+    monkeypatch.setattr(gg_globals, "events", None, raising=False)
     monkeypatch.setattr(logger_config, "ENABLE_TIME_LOGGER", False)
 
 
