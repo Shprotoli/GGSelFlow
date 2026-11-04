@@ -357,3 +357,8 @@ bot.ggsel, GGSel, ApiSection, Offers, Stock, Options, Jobs, TokenManager, apilog
 * `await result.options_ctx.all` — прежнее поведение: все активные опции товара (`list_active_offer_options`).
 * Отдельного запроса нет: используются `order_ctx` и опции товара из общего кэша. Соответствие ID опций V1-заказа и V2-опций на живом заказе с опциями не проверено.
 * Тесты: 207 passed, покрытие 100%. README, NEW_FEATURES.md, живой тест обновлены.
+
+## Дополнение: живые тесты чтения для новых возможностей
+
+* `tests/live/test_live_new_features.py`, 8 тестов, только чтение: обходы `iter_*` всех разделов; `review_ctx` и `is_paid`/`is_canceled`/`is_refunded`; `options_ctx` и `.all` на заказе с опциями (совпадение ID опций и вариантов заказа V1 с V2); `result.check_unique_code`; чтение через `result.offer`; глобальные `ggsel` и `events`; пользовательское событие с контекстами и `wait_for`; `@bot.every` с запросом баланса.
+* Данные берутся из продаж аккаунта; без заказа с опциями или без `GGSEL_LIVE_UNIQUE_CODE` тест пропускается.
