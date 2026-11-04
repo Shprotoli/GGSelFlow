@@ -49,6 +49,10 @@ def env(name: str) -> str:
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "live: реальные запросы к GGSel API (запуск: -m live)")
+    # ggsel_py передаёт тело POST в httpx как `data=<str>`, httpx 0.28 предупреждает об этом
+    # (DeprecationWarning), а `filterwarnings = error` превращает предупреждение в ошибку каждого
+    # POST V1. Исправляется в ggsel_py (`content=`); здесь игнорируется только это предупреждение.
+    config.addinivalue_line("filterwarnings", "ignore:Use 'content=:DeprecationWarning")
 
 
 def pytest_collection_modifyitems(config, items):

@@ -17,7 +17,10 @@ from ggselflow.api.contexts import Context, ContextCache, ContextName, response_
 from ggselflow.api.pagination import next_by_total
 from ggselflow.enums import Operation
 from ggselflow.exceptions import ErrorCode, ExternalServiceException, ResponseValidationException, ValidationException
+from ggselflow.logger.loggers import GLogger
 from ggselflow.models.api.page import Page
+
+logger = GLogger(__name__)
 
 M = TypeVar("M")
 
@@ -37,8 +40,14 @@ def parse_model(operation: Operation, model: type[M], data: Any) -> M:
         raise to_project_exception(error, operation=operation) from error
 
 
-def parse_list(operation: Operation, model: type[M], items: Any) -> list[M]:
-    """Разбирает список ответа целиком; неверный тип списка или элемента — ResponseValidationException."""
+def parse_list(operation: Operation, model: type[M], items: Any, *, skip_invalid: str | None = None) -> list[M]:
+    """
+    Разбирает список ответа целиком; неверный тип списка или элемента — ResponseValidationException.
+
+    :param skip_invalid: Поле ID элемента. Если задано, повреждённый элемент пропускается
+        с предупреждением (ID и имена неверных полей, без значений). Нужно для списков, где GGSel
+        реально присылает неполные элементы (чат с ``id_i: null``), как при опросе событий.
+    """
     if not isinstance(items, list):
         raise ResponseValidationException(
             "GGSel API вернул список в неверном формате.",
@@ -50,6 +59,13 @@ def parse_list(operation: Operation, model: type[M], items: Any) -> list[M]:
         try:
             parsed.append(model.model_validate(response_data(item)))
         except ValidationError as error:
+            if skip_invalid is not None:
+                fields = sorted({".".join(map(str, issue["loc"])) for issue in error.errors()})
+                logger.warning(
+                    f"[{ErrorCode.INVALID_LIST_ITEM}] {operation}: элемент списка пропущен "
+                    f"[{skip_invalid}: {field(item, skip_invalid)} | неверные поля: {', '.join(fields)}]"
+                )
+                continue
             raise ResponseValidationException(
                 "GGSel API вернул элемент списка в неверном формате.",
                 code=ErrorCode.INVALID_LIST_ITEM,

@@ -31,7 +31,7 @@ class Orders(ApiSection):
             Operation.LAST_SALES,
             self.v1.orders.last_sales(top=top, group=group, locale=locale),
         )
-        return parse_list(Operation.LAST_SALES, InvoiceData, field(response, "sales"))
+        return parse_list(Operation.LAST_SALES, InvoiceData, field(response, "sales"), skip_invalid="invoice_id")
 
     async def info(self, invoice_id: int) -> OrderData:
         """Полные данные заказа (`order_info`) через общий кэш Bot — тот же, что у `order_ctx`."""

@@ -7,11 +7,10 @@ Bot с готовым `token` работает как раньше, без об�
 """
 from asyncio import Lock
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from time import time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from ggselflow.api.calls import call_ggsel_api
 from ggselflow.enums import Operation
@@ -24,8 +23,9 @@ logger = GLogger(__name__)
 REFRESH_BEFORE = 300
 # Срок токена, если `valid_thru` не удалось разобрать: токен всё равно обновится после отказа в авторизации
 FALLBACK_TOKEN_TTL = 1800
-# Пояс дат GGSel без явного смещения (время кабинета — московское)
-GGSEL_TIMEZONE = ZoneInfo("Europe/Moscow")
+# Пояс дат GGSel без явного смещения: московское время (UTC+3 без перехода на летнее время с 2014 года).
+# Фиксированное смещение, а не ZoneInfo: на Windows без пакета tzdata ZoneInfo("Europe/Moscow") недоступен
+GGSEL_TIMEZONE = timezone(timedelta(hours=3), "MSK")
 # Атрибут GgselApiMaster, в котором хранится его TokenManager
 _MANAGER_ATTRIBUTE = "_ggselflow_token_manager"
 
