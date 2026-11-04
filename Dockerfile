@@ -39,13 +39,9 @@ RUN python -m pytest -q && rm -rf .cache
 
 # --- runtime: проверочный бот (по умолчанию) ------------------------------------------------
 FROM base AS runtime
-COPY docker/app.py ./app.py
-RUN useradd --system --no-create-home --uid 10001 ggsel \
-    && python app.py --check
+COPY docker/welcome_ggselflow.py ./welcome_ggselflow.py
+RUN python -c "import ggsel_py, ggselflow" \
+    && useradd --system --no-create-home --uid 10001 ggsel
 USER ggsel
 
-# Файл обновляется после каждого успешного запроса баланса (HEARTBEAT_SECONDS)
-HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=3 \
-    CMD ["python", "app.py", "--health"]
-
-CMD ["python", "app.py"]
+CMD ["python", "welcome_ggselflow.py"]
