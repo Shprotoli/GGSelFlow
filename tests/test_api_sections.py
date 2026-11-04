@@ -593,16 +593,16 @@ async def test_stock_offer_and_variant_operations():
     assert products.create_products.await_args.kwargs["body"] == {"products": [{"value": "A"}, {"value": "B"}]}
     await stock.add("C")
     assert products.create_products.await_args.kwargs["body"] == {"products": [{"value": "C"}]}
-    await stock.archive(1, 2)
+    await stock.archive(1, 2, wait=False)
     assert products.archive_products.await_args.kwargs["product_ids"] == [1, 2]
-    await stock.archive_all()
+    await stock.archive_all(wait=False)
     assert products.archive_products.await_args.kwargs["delete_all"] is True
 
     variant = ggsel.stock(5, variant_id=9)
     assert await variant.count() == 2
     await variant.add(["X"])
     assert products.create_splitted_products.await_args.kwargs["variant_id"] == 9
-    await variant.archive_all()
+    await variant.archive_all(wait=False)
     assert products.archive_splitted_products.await_args.kwargs["delete_all"] is True
 
     for values in ([], ["ok", " "], [1]):
@@ -849,3 +849,76 @@ async def test_root_categories_request_omits_parent_id(monkeypatch):
     assert page.items[0].title == "Игры"
     assert sent["params"] == {"page": 1, "limit": 5}
     assert sent["route"] == "categories"
+
+
+@async_test
+async def test_stock_archive_waits_until_items_disappear(monkeypatch):
+    """
+    Что тестирует:
+        Ожидание фактического удаления товаров после archive()/archive_all().
+    Порядок действий:
+        Список товаров меняется: сначала товар ещё есть, затем его нет; затем товар не исчезает.
+    Ожидаемый результат:
+        archive() и archive_all() возвращаются после исчезновения товаров; без исчезновения —
+        ExternalServiceException(ASYNC_JOB_TIMEOUT).
+    Что предотвращает:
+        Живой баг: GGSel убирает товары с задержкой, и коды, добавленные сразу после archive_all(),
+        удалялись вместе со старыми.
+    """
+    from ggselflow.api.sections import stock as stock_module
+
+    sleeps = []
+
+    async def fast_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(stock_module, "sleep", fast_sleep)
+    api = fake_api()
+    products = api.api_v2.products
+    products.archive_products.return_value = SuccessObject(success=True)
+    item, other = {"id": 1, "value": "A"}, {"id": 2, "value": "B"}
+    products.list_products.side_effect = [
+        NS(data=[item, other]), NS(data=[other]),                # archive(1): товар 1 исчезает со второй проверки
+        NS(data=[other]), NS(data=[]),                          # archive_all(): список пустеет
+    ]
+    stock = GGSel(api).stock(5)
+    await stock.archive(1)
+    await stock.archive_all()
+    assert sleeps == [0.25, 0.25]
+
+    products.list_products.side_effect = None
+    products.list_products.return_value = NS(data=[other])
+    with pytest.raises(ExternalServiceException) as caught:
+        await stock.archive_all(timeout=0.001)
+    assert caught.value.code == ErrorCode.ASYNC_JOB_TIMEOUT
+    assert caught.value.context["left"] == 1
+
+
+@async_test
+async def test_jobs_get_parses_wrapped_response_and_json_results():
+    """
+    Что тестирует:
+        Разбор живого ответа get_async_job_result.
+    Порядок действий:
+        Ответ UndetectedObject с `data` и `results` строкой JSON; ответ схемы ggsel_py;
+        results — неразбираемая строка, пустая строка и JSON-не-словарь.
+    Ожидаемый результат:
+        AsyncJobData с results-словарём во всех случаях.
+    Что предотвращает:
+        Живой баг: ожидание задачи падало с «неожиданным форматом» после успешного удаления вариантов.
+    """
+    from ggselflow.models.api import AsyncJobData
+
+    api = fake_api()
+    api.api_v2.async_jobs.get_async_job_result.return_value = UndetectedObject(data={"data": {
+        "job_id": "j", "status": "completed", "results": '{"archived_option_variants_count":1}',
+    }})
+    job = await Jobs(api).get("j")
+    assert job.results == {"archived_option_variants_count": 1}
+
+    api.api_v2.async_jobs.get_async_job_result.return_value = NS(job_id="j", status="pending", results=None)
+    assert (await Jobs(api).get("j")).results is None
+
+    assert AsyncJobData(job_id="j", status="failed", results="oops").results == {"value": "oops"}
+    assert AsyncJobData(job_id="j", status="failed", results=" ").results == {}
+    assert AsyncJobData(job_id="j", status="failed", results="[1]").results == {"value": [1]}

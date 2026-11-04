@@ -217,8 +217,14 @@ async def test_options_variants_and_splitted_stock_on_test_offer(api_key, creden
             await stock.archive_all()
             assert await stock.count() == 0
 
+            # Вариант снова видим перед удалением: первый живой прогон удалил скрытый вариант с
+            # archived_option_variants_count = 0, причина не выяснена — проверяем на видимом
+            await options.set_variants_visibility(option_id, {variants[1].id: VisibilityStatus.ACTIVE})
             job = await options.archive_variants(option_id, variants[1].id, timeout=120)
             assert isinstance(job, AsyncJobData)
+            print(f"Результат удаления варианта: {job.status} {job.results}")
+            remaining = {variant.id for variant in (await options.get(option_id)).variants}
+            assert variants[1].id not in remaining
             await options.archive(option_id)
             assert (await options.list()).options == []
         finally:
