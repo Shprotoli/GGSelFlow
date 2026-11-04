@@ -92,8 +92,13 @@ async def test_iterators_walk_pages(api_key, credentials_token):
             assert all(isinstance(item, GoodsRowData) for item in goods)
 
         product_id = (await last_sale(bot)).product.id
-        reviews = [item async for item in ggsel.reviews.iter_reviews(product_id, max_pages=2, count=5)]
-        assert len(reviews) <= 10 and all(isinstance(item, ReviewData) for item in reviews)
+        # GGSel не учитывает `count` (живой прогон: около 100 отзывов на страницу), поэтому
+        # предел страниц проверяется сравнением с первой страницей
+        first_reviews = await ggsel.reviews.list(product_id)
+        reviews = [item async for item in ggsel.reviews.iter_reviews(product_id, max_pages=1)]
+        assert [item.id for item in reviews] == [item.id for item in first_reviews]
+        assert all(isinstance(item, ReviewData) for item in reviews)
+        assert all(item.type in ("good", "bad") and item.is_positive == (item.type == "good") for item in reviews)
 
         items = [item async for item in ggsel.stock(product_id).iter_items()]
         assert all(isinstance(item, StockItemData) for item in items)

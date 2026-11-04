@@ -7,7 +7,9 @@ from ggselflow.models.base import BaseSchema
 class ReviewData(BaseSchema):
     id: int
     info: str | None = None
+    # ID товара отзыва (живой тест: 102637849), а не признак «хороший»
     good: int | None = None
+    # Тип отзыва: `good` или `bad`
     type: str | None = None
     date: str | None = None
     invoice_id: int | None = None
@@ -17,7 +19,8 @@ class ReviewData(BaseSchema):
 
     @property
     def is_positive(self) -> bool:
-        return bool(self.good)
+        """Положительный отзыв: тип `good`."""
+        return str(self.type or "").lower() == "good"
 
 
 class ReviewsSummaryData(BaseSchema):

@@ -23,7 +23,7 @@ class Reviews(ApiSection):
             count: int = 10,
             locale: Lang | str = Lang.RU,
     ) -> Page[ReviewData]:
-        """Страница отзывов о товаре (`user_reviews`)."""
+        """Страница отзывов о товаре (`user_reviews`). GGSel не учитывает `count` (живой тест: около 100 на страницу)."""
         summary = await self._parse(
             Operation.USER_REVIEWS,
             self.v1.reviews.user_reviews(product_id=product_id, type=type, page=page, count=count, locale=locale),
