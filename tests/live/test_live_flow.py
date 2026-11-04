@@ -30,12 +30,18 @@ from ggselflow.models.api import (
     UniqueCodeData,
 )
 from ggselflow.api.calls import call_ggsel_api
+from tests.live.conftest import last_sale
 
 pytestmark = pytest.mark.live
 
-# Заказ и товар, по которым сверяются живые тесты
-ORDER_ID = 33455315
-PRODUCT_ID = 102238375
+
+def order_result(order_id: int, product_id: int) -> OrderHandlerResult:
+    """Результат заказа только с ID заказа и товара: остальное подгружают контексты."""
+    return OrderHandlerResult(result_api=InvoiceData(
+        invoice_id=order_id,
+        date="",
+        product=dict(id=product_id, name="", price_rub=0, price_usd=0, price_eur=0),
+    ))
 
 
 def live_test(func):
@@ -110,14 +116,15 @@ async def test_order_handler_first_iteration(api_key, token):
 async def test_messages_of_order_match_message_data(api_key, token):
     """
     Что тестирует:
-        Сообщения чата тестового заказа в том виде, в котором их запрашивает ChatHandler.
+        Сообщения чата последнего заказа продавца в том виде, в котором их запрашивает ChatHandler.
     Ожидаемый результат:
         Каждое сообщение разбирается в MessageData.
     """
     async with live_bot(api_key, token) as bot:
+        sale = await last_sale(bot)
         result = await call_ggsel_api(
             "list_messages",
-            bot.subscribe.api.api_v1.chats.list_messages(id_i=ORDER_ID, count=20),
+            bot.subscribe.api.api_v1.chats.list_messages(id_i=sale.invoice_id, count=20),
         )
 
         assert isinstance(result, MessagesObject)
@@ -131,28 +138,29 @@ async def test_order_contexts(api_key, token, unique_code):
     Что тестирует:
         Ленивые контексты результата заказа: invoice_ctx, order_ctx и unique_code_ctx.
     Порядок действий:
-        Результат строится для тестового заказа и загружает контексты через реальный API бота.
+        Заказ и товар берутся из проверки уникального кода из .env.test; результат строится
+        для этого заказа и загружает контексты через реальный API бота.
     Ожидаемый результат:
-        order_ctx — тот же товар, unique_code_ctx — тот же заказ с уникальным кодом из .env.test.
+        order_ctx — тот же товар, unique_code_ctx — тот же заказ и товар.
     """
     async with live_bot(api_key, token) as bot:
-        result = OrderHandlerResult(result_api=InvoiceData(
-            invoice_id=ORDER_ID,
-            date="",
-            product=dict(id=PRODUCT_ID, name="", price_rub=0, price_usd=0, price_eur=0),
-        ))
+        checked = await bot.ggsel.orders.check_code(unique_code)
+        assert checked.inv and checked.id_goods, "уникальный код из .env.test не найден у продавца"
+        order_id, product_id = checked.inv, checked.id_goods
+
+        result = order_result(order_id, product_id)
         result.bind_api(bot.subscribe.api)
 
-        assert (await result.invoice_ctx).invoice_id == ORDER_ID
+        assert (await result.invoice_ctx).invoice_id == order_id
 
         order = await result.order_ctx
         assert isinstance(order, OrderData)
-        assert order.item_id == PRODUCT_ID
+        assert order.item_id == product_id
 
         code = await result.unique_code_ctx
         assert isinstance(code, UniqueCodeData)
-        assert code.inv == ORDER_ID
-        assert code.id_goods == PRODUCT_ID
+        assert code.inv == order_id
+        assert code.id_goods == product_id
 
 
 @live_test
@@ -162,21 +170,18 @@ async def test_extended_contexts_and_shared_cache(api_key, token):
         Новые ленивые контексты product_ctx и chat_history_ctx и общий кэш контекстов Bot
         на реальном API (только GET-запросы: order_info, product_info, list_messages).
     Порядок действий:
-        Два результата одного тестового заказа привязываются к одному ContextCache,
+        Два результата последнего заказа продавца привязываются к одному ContextCache,
         одновременно загружают order_ctx, затем prefetch загружает товар и историю чата.
     Ожидаемый результат:
         Оба результата получают один и тот же объект заказа (запрос выполнен один раз),
         товар совпадает с товаром заказа, история чата разбирается в ChatHistoryData.
     """
     async with live_bot(api_key, token) as bot:
+        sale = await last_sale(bot)
         cache = bot.subscribe.context_cache
         results = []
         for _ in range(2):
-            result = OrderHandlerResult(result_api=InvoiceData(
-                invoice_id=ORDER_ID,
-                date="",
-                product=dict(id=PRODUCT_ID, name="", price_rub=0, price_usd=0, price_eur=0),
-            ))
+            result = order_result(sale.invoice_id, sale.product.id)
             result.bind(bot.subscribe.api, cache)
             results.append(result)
 
@@ -188,7 +193,7 @@ async def test_extended_contexts_and_shared_cache(api_key, token):
         history = await results[0].chat_history_ctx
 
         assert isinstance(product, ProductInfoData)
-        assert product.id == PRODUCT_ID
+        assert product.id == sale.product.id
         assert isinstance(history, ChatHistoryData)
         assert all(isinstance(message, MessageData) for message in history.messages)
 
@@ -207,7 +212,8 @@ async def test_field_filters_on_real_sales(api_key, token):
     async with live_bot(api_key, token) as bot:
         sales = await bot.subscribe._order_handler._update()
         results = [OrderHandlerResult(result_api=InvoiceData.model_validate(sale)) for sale in sales.sales]
-        assert results, "у тестового продавца нет последних продаж"
+        if not results:
+            pytest.skip("у продавца нет продаж")
 
         product_id = results[0].product_id
         by_product = F.product.id == product_id
