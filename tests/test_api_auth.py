@@ -239,10 +239,15 @@ def test_v2_error_with_entity_is_external_service_error():
     assert caught.value.context["error_codes"] == ""
 
     # Ошибка без полей схемы ggsel_py приходит как UndetectedObject (живой ответ create_many)
-    undetected = UndetectedObject(data={"errors": [{"code": "FAILED_TO_SAVE", "entity": {"id": None}}]})
+    undetected = UndetectedObject(data={"errors": [
+        {"code": "FAILED_TO_SAVE", "entity": {"id": None, "description": "Радио-кнопка должна быть обязательной"}},
+        {"code": "X", "entity": NS(description="Атрибут")},
+        {"code": "Y"},
+    ]})
     with pytest.raises(ExternalServiceException) as caught:
         ensure_successful_api_response(undetected, operation=Operation.CREATE_OPTIONS)
-    assert caught.value.context["error_codes"] == "FAILED_TO_SAVE"
+    assert caught.value.context["error_codes"] == "FAILED_TO_SAVE,X,Y"
+    assert caught.value.context["error_descriptions"] == ["Радио-кнопка должна быть обязательной", "Атрибут"]
     for data in ({"errors": []}, {"data": 1}, [1]):
         response = UndetectedObject(data=data)
         assert ensure_successful_api_response(response, operation=Operation.CREATE_OPTIONS) is response

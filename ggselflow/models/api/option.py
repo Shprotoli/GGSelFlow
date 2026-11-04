@@ -51,7 +51,12 @@ class OfferOptionsData(BaseSchema):
 
 
 class OptionCreate(BaseSchema):
-    """Опция для `create_many`; значения по умолчанию — как у `generate_option` ggsel_py."""
+    """
+    Опция для `create_many`; значения по умолчанию — как у `generate_option` ggsel_py.
+
+    Правила GGSel (живой тест): radio_button всегда обязательна, а обязательную опцию нельзя
+    скрыть через `set_visibility`. Скрываемая опция — необязательный check_box или текст.
+    """
     type: OptionType
     has_splitted_products: bool = False
     title_ru: str
@@ -66,6 +71,9 @@ class OptionCreate(BaseSchema):
         # В ggsel_py разделённые товары есть только у варианта RADIO_SPLITTED (radio_button)
         if self.has_splitted_products and self.type != OptionType.RADIO:
             raise ValueError("has_splitted_products допустим только для radio_button")
+        # Ответ GGSel на необязательную радио-кнопку: «Радио-кнопка должна быть обязательной» (живой тест)
+        if self.type == OptionType.RADIO and not self.is_required:
+            raise ValueError("radio_button всегда обязательна (is_required=True)")
         return self
 
 

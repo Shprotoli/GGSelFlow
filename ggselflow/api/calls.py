@@ -68,6 +68,20 @@ def _v2_error_codes(errors: Any) -> str:
     return ",".join(codes)
 
 
+def _v2_error_descriptions(errors: Any) -> list[str]:
+    """
+    Описания ошибок V2 (`errors[].entity.description`), например «Нельзя скрыть обязательную опцию».
+    Попадают только в контекст исключения: в лог пишутся сообщение и код, без контекста.
+    """
+    descriptions = []
+    for error in errors or []:
+        entity = error.get("entity") if isinstance(error, dict) else getattr(error, "entity", None)
+        description = entity.get("description") if isinstance(entity, dict) else getattr(entity, "description", None)
+        if description:
+            descriptions.append(str(description))
+    return descriptions
+
+
 def _v2_errors(response: Any) -> list | None:
     """
     Список `errors` ответа V2 с ошибкой. ggsel_py возвращает его как `ErrorWithEntityObject`
@@ -97,7 +111,11 @@ def ensure_successful_api_response(response: T, *, operation: str) -> T:
             "GGSel API вернул ошибку при выполнении операции.",
             code=ErrorCode.GGSEL_API_ERROR,
             # В лог попадают только сообщение и код исключения; коды ошибок GGSel — в контексте
-            context={"operation": operation, "error_codes": _v2_error_codes(errors)},
+            context={
+                "operation": operation,
+                "error_codes": _v2_error_codes(errors),
+                "error_descriptions": _v2_error_descriptions(errors),
+            },
         )
 
     status_code = getattr(response, "status_code", None)

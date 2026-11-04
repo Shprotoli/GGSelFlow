@@ -725,6 +725,9 @@ def test_option_models_and_visibility_validation():
     """
     with pytest.raises(ValueError):
         OptionCreate(type=OptionType.CHECKBOX, title_ru="Ч", title_en="C", has_splitted_products=True)
+    with pytest.raises(ValueError):
+        OptionCreate(type=OptionType.RADIO, title_ru="Р", title_en="R", is_required=False)
+    assert not OptionCreate(type=OptionType.CHECKBOX, title_ru="Ч", title_en="C", is_required=False).is_required
     for statuses in ({}, {1: "unknown"}, {"1": VisibilityStatus.HIDDEN}):
         with pytest.raises(ValidationException) as caught:
             visibility_items(statuses)
