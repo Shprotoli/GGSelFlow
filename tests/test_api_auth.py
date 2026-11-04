@@ -8,6 +8,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from ggsel_py.schemas.general_objects import UndetectedObject
 from ggsel_py.schemas.v2.error_with_entity_object import ErrorWithEntityObject
 
 from ggselflow.api import auth
@@ -236,3 +237,12 @@ def test_v2_error_with_entity_is_external_service_error():
     with pytest.raises(ExternalServiceException) as caught:
         ensure_successful_api_response(ErrorWithEntityObject(), operation=Operation.PATCH_OFFER)
     assert caught.value.context["error_codes"] == ""
+
+    # Ошибка без полей схемы ggsel_py приходит как UndetectedObject (живой ответ create_many)
+    undetected = UndetectedObject(data={"errors": [{"code": "FAILED_TO_SAVE", "entity": {"id": None}}]})
+    with pytest.raises(ExternalServiceException) as caught:
+        ensure_successful_api_response(undetected, operation=Operation.CREATE_OPTIONS)
+    assert caught.value.context["error_codes"] == "FAILED_TO_SAVE"
+    for data in ({"errors": []}, {"data": 1}, [1]):
+        response = UndetectedObject(data=data)
+        assert ensure_successful_api_response(response, operation=Operation.CREATE_OPTIONS) is response

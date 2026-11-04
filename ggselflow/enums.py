@@ -104,6 +104,8 @@ class OfferStatus(StrEnum):
     ACTIVE = "active"
     PAUSED = "paused"
     ARCHIVED = "archived"
+    # На модерации: в документации нет, приходит после activate() приостановленного товара (живой тест)
+    ON_REVIEW = "on_review"
 
 
 class NotificationType(StrEnum):
