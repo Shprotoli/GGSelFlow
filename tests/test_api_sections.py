@@ -442,8 +442,8 @@ async def test_reviews_summary_list_and_iteration():
         Потерю сводки рейтинга из-за camelCase-полей ответа.
     """
     api = fake_api()
-    first = NS(retval=0, totalPages=2, totalItems=2, totalGood=1, totalBad=1, reviews=[{"id": 1, "good": 1}])
-    second = NS(retval=0, totalPages=2, totalItems=2, totalGood=1, totalBad=1, reviews=[{"id": 2, "good": 0}])
+    first = NS(retval=0, totalPages=2, totalItems=2, totalGood=1, totalBad=1, reviews=[{"id": 1, "good": 7, "type": "good"}])
+    second = NS(retval=0, totalPages=2, totalItems=2, totalGood=1, totalBad=1, reviews=[{"id": 2, "good": 7, "type": "bad"}])
     api.api_v1.reviews.user_reviews.side_effect = [first, first, second]
     ggsel = GGSel(api, ContextCache())
 
