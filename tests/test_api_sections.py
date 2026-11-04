@@ -587,7 +587,8 @@ async def test_stock_offer_and_variant_operations():
     assert items[0].value == "SECRET" and "SECRET" not in repr(items[0])
     assert products.list_products.await_args.kwargs["status"] == ProductStatus.SOLD
     assert [entry.id async for entry in stock.iter_items()] == [1]
-    assert await stock.count() == 40
+    # total_count ответа (40) не используется: живой тест вернул 999 при 3 товарах
+    assert await stock.count() == 1
     await stock.add(["A", "B"])
     assert products.create_products.await_args.kwargs["body"] == {"products": [{"value": "A"}, {"value": "B"}]}
     await stock.add("C")

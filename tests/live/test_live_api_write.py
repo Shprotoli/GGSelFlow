@@ -63,36 +63,40 @@ async def test_pause_activate_and_price_on_seller_offer(api_key, credentials_tok
     Что тестирует:
         Паузу, запуск и изменение цены товара продавца через bot.ggsel.offers.
     Порядок действий:
-        Запоминает статус и цену; переводит товар в противоположный статус и обратно;
-        поднимает цену на 1 ₽ и проверяет её; в finally возвращает исходные цену и статус.
+        Запоминает статус и цену. Только у активного товара: пауза и запуск (после запуска GGSel
+        может отправить товар на модерацию, `on_review`). Затем цена +1 ₽ и проверка;
+        в finally — исходные цена и статус.
     Ожидаемый результат:
         get() после каждого изменения видит новое значение (кэш сброшен); исходное состояние восстановлено.
+    Что предотвращает:
+        Живой прогон показал: activate() приостановленного товара отправляет его на модерацию,
+        и pause() из `on_review` не действует. Поэтому приостановленный товар не запускается,
+        а товар не в `active`/`paused` тест не трогает.
     """
     async with live_bot(api_key, credentials_token) as bot:
         offers = bot.ggsel.offers
         original = await offers.get(WRITE_OFFER_ID)
         print(f"Товар {WRITE_OFFER_ID}: статус {original.status}, цена {original.price}")
+        if original.status not in (OfferStatus.ACTIVE, OfferStatus.PAUSED):
+            pytest.skip(f"товар {WRITE_OFFER_ID} в статусе {original.status}: тест меняет только active/paused")
         try:
             if original.status == OfferStatus.ACTIVE:
                 await offers.pause(WRITE_OFFER_ID)
                 assert (await offers.get(WRITE_OFFER_ID)).status == OfferStatus.PAUSED
                 await offers.activate(WRITE_OFFER_ID)
-                assert (await offers.get(WRITE_OFFER_ID)).status == OfferStatus.ACTIVE
-            else:
-                await offers.activate(WRITE_OFFER_ID)
-                assert (await offers.get(WRITE_OFFER_ID)).status == OfferStatus.ACTIVE
-                await offers.pause(WRITE_OFFER_ID)
-                assert (await offers.get(WRITE_OFFER_ID)).status == OfferStatus.PAUSED
+                assert (await offers.get(WRITE_OFFER_ID)).status in (OfferStatus.ACTIVE, OfferStatus.ON_REVIEW)
 
             changed = await offers.set_price(WRITE_OFFER_ID, original.price + 1)
             assert isinstance(changed, OfferData)
             assert (await offers.get(WRITE_OFFER_ID)).price == pytest.approx(original.price + 1)
         finally:
             await offers.set_price(WRITE_OFFER_ID, original.price)
-            await restore_status(bot, WRITE_OFFER_ID, original.status)
             restored = await offers.get(WRITE_OFFER_ID)
+            if restored.status != original.status:
+                await restore_status(bot, WRITE_OFFER_ID, original.status)
+                restored = await offers.get(WRITE_OFFER_ID)
             assert restored.price == pytest.approx(original.price)
-            assert restored.status == original.status
+            assert restored.status in (original.status, OfferStatus.ON_REVIEW)
 
 
 # Тестовый товар, созданный в этом запуске: остальные тесты используют его же
@@ -157,13 +161,16 @@ async def test_stock_add_count_archive_on_test_offer(api_key, credentials_token)
     async with live_bot(api_key, credentials_token) as bot:
         stock = bot.ggsel.stock(await ensure_test_offer(bot))
         await stock.archive_all()
-        stamp = int(time())
-        await stock.add([f"TEST-{stamp}-1", f"TEST-{stamp}-2", f"TEST-{stamp}-3"])
-        items = await stock.list()
-        assert await stock.count() == 3
-        await stock.archive(items[0].id)
-        assert await stock.count() == 2
-        await stock.archive_all()
+        try:
+            stamp = int(time())
+            await stock.add([f"TEST-{stamp}-1", f"TEST-{stamp}-2", f"TEST-{stamp}-3"])
+            items = await stock.list()
+            assert await stock.count() == 3
+            await stock.archive(items[0].id)
+            assert await stock.count() == 2
+        finally:
+            # Коды не остаются на товаре: с ними GGSel не даёт создать опцию с разделёнными товарами
+            await stock.archive_all()
         assert await stock.count() == 0
 
 
@@ -180,34 +187,40 @@ async def test_options_variants_and_splitted_stock_on_test_offer(api_key, creden
     async with live_bot(api_key, credentials_token) as bot:
         offer_id = await ensure_test_offer(bot)
         options = bot.ggsel.options(offer_id)
+        # «Раздельное содержимое недоступно c активными продуктами»: сначала убираем коды оффера
+        await bot.ggsel.stock(offer_id).archive_all()
         await options.archive_all()
 
-        created = await options.create(OptionCreate(
-            type=OptionType.RADIO,
-            has_splitted_products=True,
-            title_ru="Тестовая опция",
-            title_en="Test option",
-        ))
-        option_id = created[0].id
-        variants = await options.upsert_variants(
-            option_id,
-            VariantUpsert(title_ru="Вариант 1", title_en="Variant 1", price=0, is_default=True),
-            VariantUpsert(title_ru="Вариант 2", title_en="Variant 2", price=10, position=1),
-        )
-        assert len(variants) == 2
+        try:
+            created = await options.create(OptionCreate(
+                type=OptionType.RADIO,
+                has_splitted_products=True,
+                title_ru="Тестовая опция",
+                title_en="Test option",
+            ))
+            option_id = created[0].id
+            variants = await options.upsert_variants(
+                option_id,
+                VariantUpsert(title_ru="Вариант 1", title_en="Variant 1", price=0, is_default=True),
+                VariantUpsert(title_ru="Вариант 2", title_en="Variant 2", price=10, position=1),
+            )
+            assert len(variants) == 2
 
-        listed = await options.list()
-        assert listed.find_variant(variants[1].id) is not None
-        await options.set_variants_visibility(option_id, {variants[1].id: VisibilityStatus.HIDDEN})
-        await options.set_visibility({option_id: VisibilityStatus.ACTIVE})
+            listed = await options.list()
+            assert listed.find_variant(variants[1].id) is not None
+            await options.set_variants_visibility(option_id, {variants[1].id: VisibilityStatus.HIDDEN})
+            await options.set_visibility({option_id: VisibilityStatus.ACTIVE})
 
-        stock = bot.ggsel.stock(offer_id, variant_id=variants[0].id)
-        await stock.add([f"TEST-VARIANT-{int(time())}"])
-        assert await stock.count() == 1
-        await stock.archive_all()
-        assert await stock.count() == 0
+            stock = bot.ggsel.stock(offer_id, variant_id=variants[0].id)
+            await stock.add([f"TEST-VARIANT-{int(time())}"])
+            assert await stock.count() == 1
+            await stock.archive_all()
+            assert await stock.count() == 0
 
-        job = await options.archive_variants(option_id, variants[1].id, timeout=120)
-        assert isinstance(job, AsyncJobData)
-        await options.archive(option_id)
-        assert (await options.list()).options == []
+            job = await options.archive_variants(option_id, variants[1].id, timeout=120)
+            assert isinstance(job, AsyncJobData)
+            await options.archive(option_id)
+            assert (await options.list()).options == []
+        finally:
+            # Опции не остаются на тестовом товаре и не мешают следующему запуску
+            await options.archive_all()

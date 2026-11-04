@@ -6,6 +6,7 @@ from typing import Any, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 from ggsel_py.schemas.v1.error_response_object import ErrorResponseObject
+from ggsel_py.schemas.general_objects import UndetectedObject
 from ggsel_py.schemas.v2.error_with_entity_object import ErrorWithEntityObject
 
 from ggselflow.exceptions import (
@@ -57,14 +58,29 @@ def api_error_from_status(
     )
 
 
-def _v2_error_codes(response: ErrorWithEntityObject) -> str:
+def _v2_error_codes(errors: Any) -> str:
     """Коды ошибок V2 (`errors[].code`) без текстов: в описаниях могут быть данные товара."""
     codes = []
-    for error in response.errors or []:
+    for error in errors or []:
         code = error.get("code") if isinstance(error, dict) else getattr(error, "code", None)
         if code is not None:
             codes.append(str(code))
     return ",".join(codes)
+
+
+def _v2_errors(response: Any) -> list | None:
+    """
+    Список `errors` ответа V2 с ошибкой. ggsel_py возвращает его как `ErrorWithEntityObject`
+    либо, когда у ошибки нет полей схемы (`entity.id: null`), как `UndetectedObject(data={"errors": [...]})`
+    (живой тест: `FAILED_TO_SAVE` при создании опции).
+    """
+    if isinstance(response, ErrorWithEntityObject):
+        return response.errors or []
+    if isinstance(response, UndetectedObject) and isinstance(response.data, dict):
+        errors = response.data.get("errors")
+        if isinstance(errors, list) and errors:
+            return errors
+    return None
 
 
 def ensure_successful_api_response(response: T, *, operation: str) -> T:
@@ -75,11 +91,13 @@ def ensure_successful_api_response(response: T, *, operation: str) -> T:
             code=ErrorCode.GGSEL_API_ERROR,
             context={"operation": operation},
         )
-    if isinstance(response, ErrorWithEntityObject):
+    errors = _v2_errors(response)
+    if errors is not None:
         raise ExternalServiceException(
             "GGSel API вернул ошибку при выполнении операции.",
             code=ErrorCode.GGSEL_API_ERROR,
-            context={"operation": operation, "error_codes": _v2_error_codes(response)},
+            # В лог попадают только сообщение и код исключения; коды ошибок GGSel — в контексте
+            context={"operation": operation, "error_codes": _v2_error_codes(errors)},
         )
 
     status_code = getattr(response, "status_code", None)

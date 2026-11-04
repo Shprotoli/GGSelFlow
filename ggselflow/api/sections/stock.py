@@ -31,10 +31,6 @@ class Stock(ApiSection):
             locale: Locale | str = Locale.RU,
     ) -> list[StockItemData]:
         """Товары оффера или варианта (`list_products` / `list_splitted_products`)."""
-        items, _ = await self._list(status, sort_column, sort_direction, locale)
-        return items
-
-    async def _list(self, status, sort_column, sort_direction, locale) -> tuple[list[StockItemData], int | None]:
         filters = {
             "status": status,
             "sort_column": sort_column,
@@ -48,8 +44,7 @@ class Stock(ApiSection):
                 offer_id=self.offer_id, variant_id=self.variant_id, **filters
             )
         response = await self._fetch(Operation.LIST_PRODUCTS, request)
-        items = parse_list(Operation.LIST_PRODUCTS, StockItemData, field(response, "data"))
-        return items, field(field(response, "pagination") or {}, "total_count")
+        return parse_list(Operation.LIST_PRODUCTS, StockItemData, field(response, "data"))
 
     async def iter_items(self, **filters: Any) -> AsyncIterator[StockItemData]:
         """Товары по одному; GGSel отдаёт список товара одной страницей."""
@@ -58,9 +53,8 @@ class Stock(ApiSection):
 
     async def count(self, *, status: ProductStatus | str = ProductStatus.IN_STOCK) -> int:
         """Сколько товаров в статусе `status` (по умолчанию — в наличии)."""
-        items, total_count = await self._list(status, "created_at", OrderDir.DESC, Locale.RU)
-        # `pagination.total_count` учитывает товары за пределами первой страницы ответа
-        return total_count if isinstance(total_count, int) else len(items)
+        # `pagination.total_count` для числа товаров не годится: живой тест вернул 999 при 3 товарах
+        return len(await self.list(status=status))
 
     async def add(self, values: Iterable[str], *, locale: Locale | str = Locale.RU) -> None:
         """
