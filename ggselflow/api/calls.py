@@ -1,10 +1,13 @@
 from asyncio import CancelledError
 from collections.abc import Awaitable, Callable
+from inspect import iscoroutine
 from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
 from ggsel_py.schemas.v1.error_response_object import ErrorResponseObject
+from ggsel_py.schemas.general_objects import UndetectedObject
+from ggsel_py.schemas.v2.error_with_entity_object import ErrorWithEntityObject
 
 from ggselflow.exceptions import (
     T,
@@ -55,6 +58,45 @@ def api_error_from_status(
     )
 
 
+def _v2_error_codes(errors: Any) -> str:
+    """Коды ошибок V2 (`errors[].code`) без текстов: в описаниях могут быть данные товара."""
+    codes = []
+    for error in errors or []:
+        code = error.get("code") if isinstance(error, dict) else getattr(error, "code", None)
+        if code is not None:
+            codes.append(str(code))
+    return ",".join(codes)
+
+
+def _v2_error_descriptions(errors: Any) -> list[str]:
+    """
+    Описания ошибок V2 (`errors[].entity.description`), например «Нельзя скрыть обязательную опцию».
+    Попадают только в контекст исключения: в лог пишутся сообщение и код, без контекста.
+    """
+    descriptions = []
+    for error in errors or []:
+        entity = error.get("entity") if isinstance(error, dict) else getattr(error, "entity", None)
+        description = entity.get("description") if isinstance(entity, dict) else getattr(entity, "description", None)
+        if description:
+            descriptions.append(str(description))
+    return descriptions
+
+
+def _v2_errors(response: Any) -> list | None:
+    """
+    Список `errors` ответа V2 с ошибкой. ggsel_py возвращает его как `ErrorWithEntityObject`
+    либо, когда у ошибки нет полей схемы (`entity.id: null`), как `UndetectedObject(data={"errors": [...]})`
+    (живой тест: `FAILED_TO_SAVE` при создании опции).
+    """
+    if isinstance(response, ErrorWithEntityObject):
+        return response.errors or []
+    if isinstance(response, UndetectedObject) and isinstance(response.data, dict):
+        errors = response.data.get("errors")
+        if isinstance(errors, list) and errors:
+            return errors
+    return None
+
+
 def ensure_successful_api_response(response: T, *, operation: str) -> T:
     """Не даёт error-объектам ggsel_py попасть в обработчики как данные."""
     if isinstance(response, ErrorResponseObject):
@@ -62,6 +104,18 @@ def ensure_successful_api_response(response: T, *, operation: str) -> T:
             "GGSel API вернул ошибку при выполнении операции.",
             code=ErrorCode.GGSEL_API_ERROR,
             context={"operation": operation},
+        )
+    errors = _v2_errors(response)
+    if errors is not None:
+        raise ExternalServiceException(
+            "GGSel API вернул ошибку при выполнении операции.",
+            code=ErrorCode.GGSEL_API_ERROR,
+            # В лог попадают только сообщение и код исключения; коды ошибок GGSel — в контексте
+            context={
+                "operation": operation,
+                "error_codes": _v2_error_codes(errors),
+                "error_descriptions": _v2_error_descriptions(errors),
+            },
         )
 
     status_code = getattr(response, "status_code", None)
@@ -117,16 +171,44 @@ def log_project_error(log: Any, message: str, error: Exception, *, operation: st
     return project_error
 
 
-async def call_ggsel_api(operation: str, request: Awaitable[T]) -> T:
-    """Выполняет запрос и заменяет техническую ошибку исключением проекта."""
+async def call_ggsel_api(operation: str, request: Awaitable[T], *, api: Any = None) -> T:
+    """
+    Выполняет запрос и заменяет техническую ошибку исключением проекта.
+
+    :param api: `GgselApiMaster`, от имени которого выполняется запрос. Если у него есть
+        :py:class:`ggselflow.api.auth.TokenManager` (Bot создан с `seller_id` + `api_secret`),
+        токен V1 обновляется до запроса, а отказ в авторизации помечает токен устаревшим:
+        следующий запрос получит новый.
+    """
+    # Импорт внутри функции: auth.py сам вызывает call_ggsel_api
+    from ggselflow.api.auth import token_manager_of
+
+    manager = token_manager_of(api)
+    if manager is not None:
+        try:
+            await manager.ensure()
+        except BaseException:
+            # Запрос так и не выполнится: закрываем корутину, иначе asyncio предупредит о «never awaited»
+            if iscoroutine(request):
+                request.close()
+            raise
+
     try:
         response = await request
     except CancelledError:
         raise
     except Exception as error:
-        raise to_project_exception(error, operation=operation) from error
+        project_error = to_project_exception(error, operation=operation)
+        if manager is not None and isinstance(project_error, AuthenticationException):
+            manager.expire()
+        raise project_error from error
 
-    return ensure_successful_api_response(response, operation=operation)
+    try:
+        return ensure_successful_api_response(response, operation=operation)
+    except AuthenticationException:
+        if manager is not None:
+            manager.expire()
+        raise
 
 
 def require_api(api: T | None) -> T:

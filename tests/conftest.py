@@ -11,6 +11,8 @@ from tests.helpers import api_mock
 @pytest.fixture(autouse=True)
 def isolate(monkeypatch):
     monkeypatch.setattr(gg_globals, "ggsel_api", None, raising=False)
+    monkeypatch.setattr(gg_globals, "ggsel", None, raising=False)
+    monkeypatch.setattr(gg_globals, "events", None, raising=False)
     # Bot(debug=True) включает TimeLogger глобально; состояние не должно переходить в другие тесты.
     monkeypatch.setattr(logger_config, "ENABLE_TIME_LOGGER", False)
 

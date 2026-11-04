@@ -238,7 +238,7 @@ class Handler(ABC):
     async def _update(self):
         try:
             request = self._func_api(**self._args_api_func)
-            return await call_ggsel_api(self.API_OPERATION, request)
+            return await call_ggsel_api(self.API_OPERATION, request, api=self.api)
         except CancelledError:
             raise
         except Exception as error:

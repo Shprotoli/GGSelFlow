@@ -47,8 +47,23 @@ def env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
 
+async def last_sale(bot):
+    """
+    Последняя продажа аккаунта из `.env.test`: заказ и товар живых тестов берутся из неё,
+    а не из ID конкретного продавца. Без продаж тест пропускается.
+    """
+    sales = await bot.ggsel.orders.last_sales(top=1)
+    if not sales:
+        pytest.skip("у продавца нет продаж: живому тесту нужен хотя бы один заказ")
+    return sales[0]
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "live: реальные запросы к GGSel API (запуск: -m live)")
+    # ggsel_py передаёт тело POST в httpx как `data=<str>`, httpx 0.28 предупреждает об этом
+    # (DeprecationWarning), а `filterwarnings = error` превращает предупреждение в ошибку каждого
+    # POST V1. Исправляется в ggsel_py (`content=`); здесь игнорируется только это предупреждение.
+    config.addinivalue_line("filterwarnings", "ignore:Use 'content=:DeprecationWarning")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -65,6 +80,8 @@ def pytest_collection_modifyitems(config, items):
 def isolate(monkeypatch):
     """Заменяет `isolate` из tests/conftest.py: глобальное состояние сбрасывается, но сеть разрешена."""
     monkeypatch.setattr(gg_globals, "ggsel_api", None, raising=False)
+    monkeypatch.setattr(gg_globals, "ggsel", None, raising=False)
+    monkeypatch.setattr(gg_globals, "events", None, raising=False)
     monkeypatch.setattr(logger_config, "ENABLE_TIME_LOGGER", False)
 
 

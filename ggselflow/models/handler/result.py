@@ -1,7 +1,7 @@
 from abc import abstractmethod
 from asyncio import Lock, gather
-from collections.abc import Hashable
-from typing import Any, TypedDict
+from collections.abc import Generator, Hashable
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from ggsel_py import GgselApiMaster
 from pydantic import PrivateAttr
@@ -14,17 +14,27 @@ from ggselflow.models.api import (
     ChatHistoryData,
     InvoiceData,
     MessageData,
+    OfferData,
+    OfferOptionsData,
+    OptionData,
+    OptionVariantData,
     OrderData,
     ProductInfoData,
     UniqueCodeData,
 )
+from ggselflow.models.api.order import FeedbackData
 from ggselflow.models.handler.context_interaction import InteractionChat
 from ggselflow.models.handler.contexts import (
     CHAT_HISTORY_CONTEXT,
+    OFFER_CONTEXT,
+    OPTIONS_CONTEXT,
     ORDER_CONTEXT,
     PRODUCT_CONTEXT,
     UNIQUE_CODE_CONTEXT,
 )
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ggselflow.models.handler.offer_interaction import OfferHandle
 
 
 def _context_names(names: tuple[ContextName | str, ...]) -> list[ContextName]:
@@ -36,6 +46,76 @@ def _context_names(names: tuple[ContextName | str, ...]) -> list[ContextName]:
             f"Неизвестный контекст. Допустимые имена: {', '.join(ContextName)}.",
             cause=error,
         ) from error
+
+
+def _order_option_id(value: Any) -> int | None:
+    """ID из ответа `order_info`: целое число или строка с цифрами; иначе None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value)
+    return None
+
+
+def selected_options(order: OrderData, offer_options: OfferOptionsData) -> OfferOptionsData:
+    """
+    Опции, выбранные в заказе: `order.options` (`id` опции, `user_data_id` варианта, `user_data`)
+    сопоставляются с опциями товара. Остаются только выбранные варианты; выбор покупателя — в `value`.
+
+    Опция или вариант, которых уже нет среди активных у товара (удалены или скрыты),
+    не теряются: они строятся из данных заказа (название и выбранное значение).
+    """
+    by_id = {option.id: option for option in offer_options.options}
+    selected: dict[int, OptionData] = {}
+    values: dict[int, list[str]] = {}
+    for entry in order.options:
+        option_id = _order_option_id(entry.get("id"))
+        if option_id is None:
+            continue
+        variant_id = _order_option_id(entry.get("user_data_id"))
+        user_data = entry.get("user_data")
+        value = None if user_data is None else str(user_data)
+
+        option = selected.get(option_id)
+        if option is None:
+            source = by_id.get(option_id)
+            if source is None:
+                name = entry.get("name")
+                option = OptionData(id=option_id, title_ru=None if name is None else str(name))
+            else:
+                option = source.model_copy(update={"variants": []})
+            selected[option_id] = option
+        chosen = values.setdefault(option_id, [])
+        if value is not None and value not in chosen:
+            # Несколько значений одной опции (например, флажки): значения через запятую, без повторов
+            chosen.append(value)
+        option.value = ", ".join(chosen) or None
+
+        if variant_id and all(variant.id != variant_id for variant in option.variants):
+            source = by_id.get(option_id)
+            variant = next((item for item in source.variants if item.id == variant_id), None) if source else None
+            option.variants.append(variant or OptionVariantData(id=variant_id, title_ru=value))
+    return OfferOptionsData(options=list(selected.values()))
+
+
+class OptionsContext:
+    """
+    ``result.options_ctx``: ``await`` — опции, выбранные в заказе события;
+    ``await result.options_ctx.all`` — все опции товара события.
+    """
+
+    def __init__(self, result: "HandlerResult"):
+        self._result = result
+
+    def __await__(self) -> Generator[Any, None, OfferOptionsData]:
+        return self._result._selected_options().__await__()
+
+    @property
+    def all(self):
+        """Все активные опции и варианты товара события (`list_active_offer_options`)."""
+        return self._result._all_options()
 
 
 class HandlerResult(BaseSchema):
@@ -61,6 +141,11 @@ class HandlerResult(BaseSchema):
     def bind_context_cache(self, cache: ContextCache | None) -> None:
         """Подключает общий кэш контекстов Bot; без него контексты кэшируются только в этом результате."""
         self._context_cache = cache
+
+    @property
+    def context_cache(self) -> ContextCache | None:
+        """Общий кэш контекстов Bot, к которому привязан результат."""
+        return self._context_cache
 
     def bind(
             self,
@@ -101,7 +186,11 @@ class HandlerResult(BaseSchema):
         Сбрасывает загруженные контексты (все — без аргументов): следующее обращение
         выполнит новый запрос. Запись общего кэша Bot по тому же ключу тоже удаляется.
         """
-        for name in _context_names(names) if names else ContextName:
+        names = _context_names(names) if names else list(ContextName)
+        if ContextName.REVIEW in names:
+            # Отзыв берётся из заказа: свежий отзыв требует нового `order_info`
+            names.append(ContextName.ORDER)
+        for name in names:
             self._contexts.pop(name, None)
             key = self._context_keys.pop(name, None)
             if self._context_cache is not None and key is not None:
@@ -109,7 +198,14 @@ class HandlerResult(BaseSchema):
 
     async def prefetch(self, *names: ContextName | str) -> None:
         """Загружает несколько контекстов параллельно, например ``await result.prefetch("order", "product")``."""
-        await gather(*(getattr(self, f"{name}_ctx") for name in _context_names(names)))
+        names = _context_names(names)
+        missing = [name for name in names if not hasattr(type(self), f"{name}_ctx")]
+        if missing:
+            raise ValidationException(
+                f"У результата события нет контекста: {', '.join(missing)}.",
+                context={"contexts": [str(name) for name in missing]},
+            )
+        await gather(*(getattr(self, f"{name}_ctx") for name in names))
 
     @property
     async def order_ctx(self) -> OrderData:
@@ -137,6 +233,64 @@ class HandlerResult(BaseSchema):
     async def chat_history_ctx(self) -> ChatHistoryData:
         """Последние сообщения чата заказа (до 100): `list_messages` без флага `newer`."""
         return await self._get_ctx(CHAT_HISTORY_CONTEXT, self.chat_id)
+
+    @property
+    async def offer_ctx(self) -> OfferData:
+        """Оффер V2 товара события (`get_offer`): статус, цена, остаток, настройки выдачи."""
+        return await self._get_ctx(OFFER_CONTEXT, self.product_id)
+
+    @property
+    def options_ctx(self) -> "OptionsContext":
+        """
+        Опции заказа события: ``await result.options_ctx`` — только то, что выбрал покупатель
+        (выбранные варианты и введённые значения в `OptionData.value`).
+
+        ``await result.options_ctx.all`` — все активные опции и варианты товара события
+        (`list_active_offer_options`), как они настроены в кабинете.
+        """
+        return OptionsContext(self)
+
+    async def _all_options(self) -> OfferOptionsData:
+        return await self._get_ctx(OPTIONS_CONTEXT, self.product_id)
+
+    async def _selected_options(self) -> OfferOptionsData:
+        order, offer_options = await gather(self.order_ctx, self._all_options())
+        return selected_options(order, offer_options)
+
+    @property
+    async def review_ctx(self) -> FeedbackData | None:
+        """
+        Отзыв покупателя на заказ этого события; ``None`` — отзыва нет (или он удалён).
+
+        Берётся из `order_ctx` (`order_info` заказа), поэтому отдельного запроса не делает.
+        Все отзывы о товаре — ``bot.ggsel.reviews``.
+        """
+        return (await self.order_ctx).review
+
+    async def check_unique_code(self, code: str) -> UniqueCodeData:
+        """
+        Проверяет произвольный уникальный код, например присланный покупателем в чате.
+
+        В отличие от `unique_code_ctx` результат не запоминается в этом событии:
+        каждый код — свой ключ общего кэша Bot.
+        """
+        # Импорт внутри метода: разделы API импортируют модели, а модели — этот модуль
+        from ggselflow.api.sections.orders import normalize_unique_code
+
+        code = normalize_unique_code(code)
+        if self._context_cache is not None:
+            value = await self._context_cache.get(UNIQUE_CODE_CONTEXT, self.api, code)
+        else:
+            value = await UNIQUE_CODE_CONTEXT.fetch(self.api, code)
+        value.bind_api(self.api)
+        return value
+
+    @property
+    def offer(self) -> "OfferHandle":
+        """Действия с оффером товара события: ``await result.offer.pause()``, ``result.offer.stock()``."""
+        from ggselflow.models.handler.offer_interaction import OfferHandle
+
+        return OfferHandle(self)
 
     @property
     @abstractmethod

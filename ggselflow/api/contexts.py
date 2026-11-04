@@ -33,6 +33,13 @@ class ContextName(StrEnum):
     UNIQUE_CODE = "unique_code"
     PRODUCT = "product"
     CHAT_HISTORY = "chat_history"
+    OFFER = "offer"
+    OPTIONS = "options"
+    # Отзыв покупателя на заказ события: берётся из `order_ctx`, отдельного запроса нет
+    REVIEW = "review"
+    # Кэш `bot.ggsel.reviews.summary()`: отзывы товара в целом, не контекст результата
+    REVIEWS_SUMMARY = "reviews_summary"
+    BALANCE = "balance"
 
 
 def response_data(response: Any, attribute: str | None = None) -> Any:
@@ -76,7 +83,8 @@ class Context(Generic[M]):
 
     async def fetch(self, api: GgselApiMaster | None, key: Hashable) -> M:
         """Выполняет запрос и разбирает ответ; сетевые ошибки и ошибки формата — :py:class:`ProjectException`."""
-        response = await call_ggsel_api(self.operation, self.request(require_api(api), key))
+        api = require_api(api)
+        response = await call_ggsel_api(self.operation, self.request(api, key), api=api)
         try:
             return self.model.model_validate(self.extract(response))
         except Exception as error:
