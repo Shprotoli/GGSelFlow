@@ -137,6 +137,7 @@ class ChatHandler(Handler):
                     call_ggsel_api(
                         Operation.LIST_MESSAGES,
                         self.api.api_v1.chats.list_messages(id_i=invoice_id, newer=True),
+                        api=self.api,
                     )
                 )
 

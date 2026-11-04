@@ -24,6 +24,7 @@ class InteractionChat(ABC):
                 self.chat_id,
                 message,
             ),
+            api=self.api,
         )
 
     @property
