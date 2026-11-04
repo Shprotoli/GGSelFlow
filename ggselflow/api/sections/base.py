@@ -81,6 +81,17 @@ def checked_payload(operation: Operation, response: Any) -> Any:
     return response
 
 
+def ensure_success(operation: Operation, response: Any) -> Any:
+    """`success_object`: явный ``success: false`` — ошибка GGSel, хотя HTTP-статус успешный."""
+    if field(response, "success") is False:
+        raise ExternalServiceException(
+            "GGSel API не выполнил операцию.",
+            code=ErrorCode.GGSEL_API_ERROR,
+            context={"operation": operation},
+        )
+    return response
+
+
 def require_ids(ids: tuple[int, ...], code: ErrorCode, subject: str) -> list[int]:
     """Проверяет непустой список целых ID до запроса."""
     if not ids or any(isinstance(item, bool) or not isinstance(item, int) for item in ids):
