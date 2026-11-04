@@ -33,6 +33,23 @@ async def on_big_order(result: OrderHandlerResult):
 asyncio.run(bot.run())
 ```
 
+## Docker
+
+Образ на Python 3.12 ставит зависимости из `requirements.txt`, ggsel_py (по умолчанию с GitHub, `Shprotoli/py-GgselApi`, ветка `main`) и ggselflow, а при сборке выполняет офлайн-проверку `docker/app.py --check`. Запускается проверочный бот `docker/app.py`: при старте и каждые `HEARTBEAT_SECONDS` он запрашивает баланс, пишет в лог новые сообщения и заказы и отвечает `pong` на сообщение покупателя ровно `/ping`.
+
+```bash
+cp .env.example .env          # заполнить GGSEL_API_KEY и GGSEL_TOKEN (или GGSEL_SELLER_ID + GGSEL_API_SECRET)
+docker compose up -d --build
+docker compose logs -f        # «GGSel API доступен: баланс ...» — бот развернулся и видит API
+docker compose ps             # healthy: баланс получен не раньше трёх интервалов назад
+```
+
+- Версия ggsel_py: `GGSEL_PY_REF=<ветка|тег|SHA> docker compose build` или `docker build --build-arg GGSEL_PY_REF=... .`.
+- Локальная копия ggsel_py вместо GitHub (папка репозитория с `ggsel_py/` и `requirements.txt`): `docker build --build-context ggsel_py=D:/ggsel_py .` или `additional_contexts` в `docker-compose.yml`.
+- Тесты внутри образа (без сети и ключей): `docker build --target test .`.
+- Свой бот: замените `docker/app.py` (копируется в `/app/app.py`) или подключите файл и передайте команду: `docker compose run -v ./my_bot.py:/app/my_bot.py ggselflow python my_bot.py`; `ggselflow` и `ggsel_py` уже в `PYTHONPATH`.
+- `.env` не попадает в образ (`.dockerignore`); контейнер работает от пользователя без прав root.
+
 ## Структура
 
 | Путь | Назначение |
@@ -46,6 +63,7 @@ asyncio.run(bot.run())
 | `ggselflow/filters/` | Фильтры подписок: `F`, `Date`, прежний `contains`. |
 | `ggselflow/enums.py`, `settings.py`, `exceptions.py` | `EventType`, `Operation`; значения по умолчанию и проверка конфигурации; `ErrorCode` и исключения. |
 | `ggselflow/logger/`, `ggselflow/typing/` | Логирование и вспомогательные типы. |
+| `Dockerfile`, `docker-compose.yml`, `docker/` | Образ, запуск и проверочный бот для сервера (см. «Docker»). |
 
 ## Фильтры подписок
 

@@ -1,0 +1,19 @@
+services:
+  ggselflow:
+    build:
+      context: .
+      target: runtime
+      args:
+        GGSEL_PY_REF: ${GGSEL_PY_REF:-main}
+      # Локальный ggsel_py вместо GitHub (путь к папке репозитория ggsel_py):
+      # additional_contexts:
+      #   ggsel_py: D:/ggsel_py
+    image: ggselflow:latest
+    env_file: .env
+    restart: unless-stopped
+    init: true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
