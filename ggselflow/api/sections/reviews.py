@@ -11,7 +11,7 @@ from ggselflow.models.handler.contexts import REVIEWS_CONTEXT
 
 class Reviews(ApiSection):
     async def summary(self, product_id: int) -> ReviewsSummaryData:
-        """Первая страница отзывов и рейтинг товара через общий кэш — то же, что `reviews_ctx`."""
+        """Первая страница отзывов и рейтинг товара через общий кэш. Отзыв на конкретный заказ — `result.review_ctx`."""
         return await self._context(REVIEWS_CONTEXT, product_id)
 
     async def list(

@@ -14,6 +14,7 @@ from ggselflow import Bot
 from ggselflow.api.contexts import ContextCache
 from ggselflow.enums import DeliveryType, OfferStatus
 from ggselflow.models import OrderHandlerResult
+from ggselflow.models.api.order import FeedbackData
 from ggselflow.models.api import (
     BalanceData,
     CategoryData,
@@ -238,7 +239,7 @@ async def test_result_contexts_on_real_order(api_key, credentials_token):
     Порядок действий:
         Берёт последнюю продажу, строит из неё OrderHandlerResult с общим кэшем.
     Ожидаемый результат:
-        offer_ctx, options_ctx и reviews_ctx разбираются; ID оффера совпадает с ID товара события.
+        offer_ctx, options_ctx и review_ctx разбираются (отзыв — FeedbackData или None); ID оффера совпадает с ID товара события.
     """
     async with live_bot(api_key, credentials_token) as bot:
         sales = await bot.ggsel.orders.last_sales(top=1)
@@ -246,7 +247,8 @@ async def test_result_contexts_on_real_order(api_key, credentials_token):
             pytest.skip("у продавца нет продаж")
         result = OrderHandlerResult(result_api=sales[0])
         result.bind(bot.subscribe.api, ContextCache())
-        await result.prefetch("offer", "options", "reviews")
+        await result.prefetch("offer", "options", "review")
         assert (await result.offer_ctx).id == result.product_id
         assert isinstance(await result.options_ctx, OfferOptionsData)
-        assert isinstance(await result.reviews_ctx, ReviewsSummaryData)
+        review = await result.review_ctx
+        assert review is None or isinstance(review, FeedbackData)
