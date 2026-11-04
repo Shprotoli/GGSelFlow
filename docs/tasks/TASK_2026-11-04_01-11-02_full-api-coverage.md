@@ -340,3 +340,11 @@ bot.ggsel, GGSel, ApiSection, Offers, Stock, Options, Jobs, TokenManager, apilog
 * Контексты заказа проверяются по заказу и товару из `GGSEL_LIVE_UNIQUE_CODE`.
 * Пауза, запуск и цена — товар `GGSEL_LIVE_WRITE_OFFER_ID`, без него тестовый товар (`GGSEL_LIVE_TEST_OFFER_ID` или созданный тестом).
 * `.env.test.example` и README обновлены.
+
+## Дополнение: reviews_ctx заменён на review_ctx
+
+Запрос: контекст должен относиться только к результату события; `reviews_ctx` отдавал все отзывы товара.
+
+* `reviews_ctx` удалён, добавлен `review_ctx`: отзыв покупателя на заказ события из `order_ctx` (`OrderData.review` → `FeedbackData` или `None`, если отзыва нет, он пустой или удалён). Отдельного запроса нет.
+* `result.invalidate("review")` сбрасывает и заказ. Имя кэша `bot.ggsel.reviews.summary()` — `reviews_summary`, контекстом результата оно не является.
+* Тесты: 205 passed, покрытие 100%. README и NEW_FEATURES.md обновлены.
