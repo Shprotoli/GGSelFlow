@@ -6,14 +6,19 @@
 """
 from __future__ import annotations
 
+from asyncio import sleep
 from collections.abc import AsyncIterator, Iterable
+from time import monotonic
 from typing import Any
 
 from ggselflow.api.contexts import ContextName
 from ggselflow.api.sections.base import ApiSection, ensure_success, field, parse_list, require_ids
 from ggselflow.enums import Locale, Operation, OrderDir, ProductStatus
-from ggselflow.exceptions import ErrorCode, ValidationException
+from ggselflow.exceptions import ErrorCode, ExternalServiceException, ValidationException
 from ggselflow.models.api.stock import StockItemData
+
+# Сколько секунд archive()/archive_all() по умолчанию ждут, пока GGSel уберёт товары
+ARCHIVE_TIMEOUT = 30.0
 
 
 class Stock(ApiSection):
@@ -80,14 +85,59 @@ class Stock(ApiSection):
         await self._call(Operation.CREATE_PRODUCTS, request)
         self._forget()
 
-    async def archive(self, *product_ids: int, locale: Locale | str = Locale.RU) -> None:
-        """Убирает товары по ID (`archive_products` / `archive_splitted_products`)."""
+    async def archive(
+            self,
+            *product_ids: int,
+            wait: bool = True,
+            timeout: float = ARCHIVE_TIMEOUT,
+            locale: Locale | str = Locale.RU,
+    ) -> None:
+        """
+        Убирает товары по ID (`archive_products` / `archive_splitted_products`).
+
+        GGSel убирает товары не сразу после ответа: с `wait=True` метод ждёт, пока их не будет
+        в списке товаров в наличии (не дольше `timeout` секунд).
+        """
         ids = require_ids(product_ids, ErrorCode.INVALID_STOCK_ITEMS, "товары")
         await self._archive(ids, delete_all=False, locale=locale)
+        if wait:
+            await self._wait_archived(set(ids), timeout)
 
-    async def archive_all(self, *, locale: Locale | str = Locale.RU) -> None:
-        """Убирает все товары оффера или варианта."""
+    async def archive_all(
+            self,
+            *,
+            wait: bool = True,
+            timeout: float = ARCHIVE_TIMEOUT,
+            locale: Locale | str = Locale.RU,
+    ) -> None:
+        """
+        Убирает все товары оффера или варианта.
+
+        С `wait=True` ждёт, пока список товаров в наличии не опустеет. Иначе товары, добавленные
+        сразу после вызова, GGSel может убрать вместе со старыми (живой тест).
+        """
         await self._archive(None, delete_all=True, locale=locale)
+        if wait:
+            await self._wait_archived(None, timeout)
+
+    async def _wait_archived(self, ids: set[int] | None, timeout: float) -> None:
+        """Ждёт, пока товаров `ids` (``None`` — всех) не будет в наличии; пауза растёт вдвое до 2 с."""
+        deadline = monotonic() + timeout
+        delay = 0.25
+        while True:
+            items = await self.list()
+            left = [item for item in items if ids is None or item.id in ids]
+            if not left:
+                return
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ExternalServiceException(
+                    "GGSel не убрал товары за отведённое время.",
+                    code=ErrorCode.ASYNC_JOB_TIMEOUT,
+                    context={"operation": Operation.ARCHIVE_PRODUCTS, "left": len(left), "timeout": timeout},
+                )
+            await sleep(min(delay, remaining))
+            delay = min(delay * 2, 2.0)
 
     async def _archive(self, ids: list[int] | None, *, delete_all: bool, locale) -> None:
         if self.variant_id is None:

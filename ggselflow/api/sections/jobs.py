@@ -2,7 +2,10 @@
 from asyncio import sleep
 from time import monotonic
 
-from ggselflow.api.sections.base import ApiSection
+from ggsel_py.schemas.general_objects import UndetectedObject
+
+from ggselflow.api.contexts import response_data
+from ggselflow.api.sections.base import ApiSection, parse_model
 from ggselflow.enums import AsyncJobStatus, Operation
 from ggselflow.exceptions import ErrorCode, ExternalServiceException, ValidationException
 from ggselflow.models.api.job import AsyncJobData
@@ -13,12 +16,20 @@ FINISHED_STATUSES = frozenset({AsyncJobStatus.COMPLETED, AsyncJobStatus.FAILED})
 
 class Jobs(ApiSection):
     async def get(self, job_id: str) -> AsyncJobData:
-        """Состояние фоновой задачи (`get_async_job_result`)."""
-        return await self._parse(
+        """
+        Состояние фоновой задачи (`get_async_job_result`).
+
+        Живой ответ GGSel — ``{"data": {"job_id", "status", "results"}}``, а схема ggsel_py ждёт поля
+        на верхнем уровне, поэтому ответ приходит как `UndetectedObject`; разбираются оба варианта.
+        """
+        response = await self._call(
             Operation.ASYNC_JOB_RESULT,
             self.v2.async_jobs.get_async_job_result(job_id=job_id),
-            AsyncJobData,
         )
+        data = response.data if isinstance(response, UndetectedObject) else response_data(response)
+        if isinstance(data, dict) and isinstance(data.get("data"), dict):
+            data = data["data"]
+        return parse_model(Operation.ASYNC_JOB_RESULT, AsyncJobData, data)
 
     async def wait(
             self,
