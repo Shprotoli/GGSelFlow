@@ -50,6 +50,18 @@ def credentials_token(request):
     return request.getfixturevalue("token")
 
 
+# Сколько ждать после удаления всех товаров: GGSel продолжает удаление и после того, как список
+# опустел, и убирает коды, добавленные сразу после него (живой тест)
+SETTLE_SECONDS = 10
+
+
+async def clear_stock(stock) -> None:
+    """Убирает коды, только если они есть, и даёт GGSel завершить удаление."""
+    if await stock.count():
+        await stock.archive_all()
+        await asyncio.sleep(SETTLE_SECONDS)
+
+
 async def restore_status(bot, offer_id: int, status) -> None:
     if status == OfferStatus.ACTIVE:
         await bot.ggsel.offers.activate(offer_id)
@@ -160,7 +172,7 @@ async def test_stock_add_count_archive_on_test_offer(api_key, credentials_token)
     """
     async with live_bot(api_key, credentials_token) as bot:
         stock = bot.ggsel.stock(await ensure_test_offer(bot))
-        await stock.archive_all()
+        await clear_stock(stock)
         try:
             stamp = int(time())
             await stock.add([f"TEST-{stamp}-1", f"TEST-{stamp}-2", f"TEST-{stamp}-3"])
@@ -170,7 +182,7 @@ async def test_stock_add_count_archive_on_test_offer(api_key, credentials_token)
             assert await stock.count() == 2
         finally:
             # Коды не остаются на товаре: с ними GGSel не даёт создать опцию с разделёнными товарами
-            await stock.archive_all()
+            await clear_stock(stock)
         assert await stock.count() == 0
 
 
@@ -188,8 +200,9 @@ async def test_options_variants_and_splitted_stock_on_test_offer(api_key, creden
         offer_id = await ensure_test_offer(bot)
         options = bot.ggsel.options(offer_id)
         # «Раздельное содержимое недоступно c активными продуктами»: сначала убираем коды оффера
-        await bot.ggsel.stock(offer_id).archive_all()
-        await options.archive_all()
+        await clear_stock(bot.ggsel.stock(offer_id))
+        if (await options.list()).options:
+            await options.archive_all()
 
         try:
             created = await options.create(OptionCreate(
@@ -211,19 +224,6 @@ async def test_options_variants_and_splitted_stock_on_test_offer(api_key, creden
             await options.set_variants_visibility(option_id, {variants[1].id: VisibilityStatus.HIDDEN})
             await options.set_visibility({option_id: VisibilityStatus.ACTIVE})
 
-            # Скрыть можно только необязательную опцию: radio_button всегда обязательна, поэтому check_box
-            checkbox = (await options.create(OptionCreate(
-                type=OptionType.CHECKBOX, title_ru="Тестовый флажок", title_en="Test checkbox", is_required=False,
-            )))[0]
-            await options.upsert_variants(
-                checkbox.id,
-                VariantUpsert(title_ru="Да", title_en="Yes", price=0, is_default=True),
-                VariantUpsert(title_ru="Нет", title_en="No", price=0, position=1),
-            )
-            await options.set_visibility({checkbox.id: VisibilityStatus.HIDDEN})
-            assert str((await options.get(checkbox.id)).status) == VisibilityStatus.HIDDEN
-            await options.archive(checkbox.id)
-
             stock = bot.ggsel.stock(offer_id, variant_id=variants[0].id)
             await stock.add([f"TEST-VARIANT-{int(time())}"])
             assert await stock.count() == 1
@@ -238,6 +238,19 @@ async def test_options_variants_and_splitted_stock_on_test_offer(api_key, creden
             print(f"Результат удаления варианта: {job.status} {job.results}")
             remaining = {variant.id for variant in (await options.get(option_id)).variants}
             assert variants[1].id not in remaining
+            # Скрыть можно только необязательную опцию: radio_button всегда обязательна, поэтому check_box
+            checkbox = (await options.create(OptionCreate(
+                type=OptionType.CHECKBOX, title_ru="Тестовый флажок", title_en="Test checkbox", is_required=False,
+            )))[0]
+            await options.upsert_variants(
+                checkbox.id,
+                VariantUpsert(title_ru="Да", title_en="Yes", price=0, is_default=True),
+                VariantUpsert(title_ru="Нет", title_en="No", price=0, position=1),
+            )
+            await options.set_visibility({checkbox.id: VisibilityStatus.HIDDEN})
+            assert str((await options.get(checkbox.id)).status) == VisibilityStatus.HIDDEN
+            await options.archive(checkbox.id)
+
             await options.archive(option_id)
             assert (await options.list()).options == []
         finally:
