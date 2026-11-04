@@ -815,3 +815,33 @@ def test_order_state_properties():
     assert OrderData(content_id=1, invoice_state=InvoiceState.CANCELED).is_canceled
     assert OrderData(content_id=1, invoice_state=InvoiceState.REFUNDED).is_refunded
     assert not OrderData(content_id=1).is_paid
+
+
+@async_test
+async def test_root_categories_request_omits_parent_id(monkeypatch):
+    """
+    Что тестирует:
+        Запрос корневых категорий V2 без `parent_id`.
+    Порядок действий:
+        Вызывает children() у настоящего AsyncCategories ggsel_py с подменённым вызовом клиента.
+    Ожидаемый результат:
+        В параметрах нет parent_id, ответ разобран схемой ggsel_py в Page[CategoryData].
+    Что предотвращает:
+        Пустой список корней: GGSel отдаёт корни только без parent_id (0 и 1 дают []).
+    """
+    from ggsel_py.api.v2.categories import AsyncCategories
+    from ggselflow.api.sections import categories as categories_module
+
+    sent = {}
+
+    async def request_and_parse(client, func_api, schema):
+        sent.update(func_api())
+        return page_response([{"id": 33627, "title": "Игры", "has_children": True}])
+
+    monkeypatch.setattr(categories_module.ggsel_handlers, "async_request_and_parse", request_and_parse)
+    api = fake_api()
+    api.api_v2.categories = AsyncCategories(client=object())
+    page = await GGSel(api).categories.children(limit=5)
+    assert page.items[0].title == "Игры"
+    assert sent["params"] == {"page": 1, "limit": 5}
+    assert sent["route"] == "categories"

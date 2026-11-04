@@ -97,7 +97,7 @@ bot = Bot(api_key=os.environ["GGSEL_API_KEY"], seller_id=123456, api_secret=os.e
 | Раздел | Методы |
 | --- | --- |
 | `account` | `balance(cached=True)`, `receipts(...)` → `Page`, `iter_receipts(max_pages=None, **filters)` |
-| `categories` | `all_v1()` (GGSel отвечает около 20 с), `children(parent_id=0)`, `iter_children`, `search(q)` |
+| `categories` | `all_v1()` (GGSel отвечает около 20 с), `children(parent_id=None)` (без ID — корневые), `iter_children`, `search(q)` |
 | `chats` | `send(invoice_id, text)`, `messages(invoice_id, ...)`, `list(unread_only=False, ...)`, `iter_chats` |
 | `orders` | `last_sales(top=10)`, `info(invoice_id)`, `check_code(code)` |
 | `products` | `info(product_id)`, `list_v1(ids)`, `seller_goods(seller_id=None, ...)`, `iter_seller_goods` |
