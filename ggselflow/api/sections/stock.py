@@ -76,7 +76,8 @@ class Stock(ApiSection):
             request = self.v2.products.create_splitted_products(
                 offer_id=self.offer_id, variant_id=self.variant_id, body=body, locale=locale
             )
-        await self._fetch(Operation.CREATE_PRODUCTS, request)
+        # Метод ggsel_py без схемы ответа (`@endpoint(None)`): ошибки GGSel распознаёт call_ggsel_api
+        await self._call(Operation.CREATE_PRODUCTS, request)
         self._forget()
 
     async def archive(self, *product_ids: int, locale: Locale | str = Locale.RU) -> None:

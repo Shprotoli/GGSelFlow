@@ -578,7 +578,7 @@ async def test_stock_offer_and_variant_operations():
     products.list_splitted_products.return_value = NS(data=[item, item], pagination=None)
     products.archive_products.return_value = SuccessObject(success=True)
     products.archive_splitted_products.return_value = SuccessObject(success=True)
-    products.create_products.return_value = NS()
+    products.create_products.return_value = UndetectedObject(data=None)
     products.create_splitted_products.return_value = NS()
     ggsel = GGSel(api, ContextCache())
 
@@ -700,7 +700,10 @@ async def test_options_variants_upsert_visibility_and_archive():
     api = fake_api()
     options_api = api.api_v2.options
     options_api.create_or_update_variants.return_value = NS(data=[{"id": 31, "price": 1}])
-    options_api.batch_update_variants_visibility.return_value = NS()
+    # Живой ответ метода без схемы ggsel_py: UndetectedObject с изменёнными вариантами
+    options_api.batch_update_variants_visibility.return_value = UndetectedObject(
+        data={"data": [{"id": 32, "status": "hidden"}]}
+    )
     options_api.archive_option_variants_asynchronously.return_value = SuccessObject(success=True, job_id="job")
     api.api_v2.async_jobs.get_async_job_result.side_effect = [
         NS(job_id="job", status="pending", results={}),

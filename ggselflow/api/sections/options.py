@@ -96,7 +96,9 @@ class Options(ApiSection):
             locale: Locale | str = Locale.RU,
     ) -> None:
         """Показывает или скрывает опции: `{option_id: VisibilityStatus}` (`batch_update_options_visibility`)."""
-        await self._fetch(
+        # Метод ggsel_py без схемы ответа (`@endpoint(None)`): успех приходит как UndetectedObject
+        # или CompletedResponseObject, ошибки GGSel распознаёт call_ggsel_api
+        await self._call(
             Operation.OPTIONS_VISIBILITY,
             self.v2.options.batch_update_options_visibility(
                 offer_id=self.offer_id,
@@ -161,7 +163,9 @@ class Options(ApiSection):
             locale: Locale | str = Locale.RU,
     ) -> None:
         """Показывает или скрывает варианты опции: `{variant_id: VisibilityStatus}`."""
-        await self._fetch(
+        # Метод ggsel_py без схемы ответа (`@endpoint(None)`): успех приходит как UndetectedObject
+        # или CompletedResponseObject, ошибки GGSel распознаёт call_ggsel_api
+        await self._call(
             Operation.VARIANTS_VISIBILITY,
             self.v2.options.batch_update_variants_visibility(
                 offer_id=self.offer_id,
