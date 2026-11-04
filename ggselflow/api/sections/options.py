@@ -1,14 +1,19 @@
 """Раздел ``bot.ggsel.options(offer_id)``: опции и варианты оффера Seller API V2."""
 from __future__ import annotations
 
+from asyncio import sleep
 from collections.abc import Mapping
+from json import dumps, loads
+from time import monotonic
 from typing import Any
+
+from ggsel_py.tools import handlers as ggsel_handlers
 
 from ggselflow.api.contexts import ContextName, response_data
 from ggselflow.api.sections.base import ApiSection, ensure_success, parse_list, require_ids
 from ggselflow.api.sections.jobs import Jobs
 from ggselflow.enums import Locale, Operation, VisibilityStatus
-from ggselflow.exceptions import ErrorCode, ResponseValidationException, ValidationException
+from ggselflow.exceptions import ErrorCode, ExternalServiceException, ResponseValidationException, ValidationException
 from ggselflow.models.api.job import AsyncJobData
 from ggselflow.models.api.option import (
     OfferOptionsData,
@@ -48,6 +53,24 @@ def as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
 
 
+def archive_options_request(options: Any, offer_id: int, ids: list[int] | None, *, delete_all: bool, locale):
+    """
+    Запрос `archive_options` с ключом `option_ids`.
+
+    ggsel_py отправляет ID в ключе `options_ids`, и GGSel отвечает `INVALID_OPERATION`; с `option_ids`
+    опции удаляются (проверено на живом API). Запрос собирается описанием метода ggsel_py, в теле
+    меняется только имя ключа, ответ разбирается схемой метода через общий клиент ggsel_py.
+    Для `delete_all` ID не передаются, и тело остаётся как в ggsel_py (так оно работает).
+    """
+    endpoint = type(options).archive_options
+    spec = endpoint.build(options, offer_id, options_ids=ids, locale=locale, delete_all=delete_all)
+    if ids is not None:
+        payload = loads(spec["data"])
+        payload["option_ids"] = payload.pop("options_ids")
+        spec["data"] = dumps(payload)
+    return ggsel_handlers.async_request_and_parse(options.client, lambda: spec, endpoint.schema)
+
+
 class Options(ApiSection):
     def __init__(self, api: Any, cache=None, *, offer_id: int, jobs: Jobs | None = None):
         super().__init__(api, cache)
@@ -80,14 +103,48 @@ class Options(ApiSection):
         self._forget()
         return parse_list(Operation.CREATE_OPTIONS, OptionData, as_list(response_data(response, "data")))
 
-    async def archive(self, *option_ids: int, locale: Locale | str = Locale.RU) -> None:
-        """Убирает опции по ID (`archive_options`)."""
+    async def archive(
+            self,
+            *option_ids: int,
+            wait: bool = True,
+            timeout: float = 60,
+            locale: Locale | str = Locale.RU,
+    ) -> None:
+        """
+        Убирает опции по ID (`archive_options`).
+
+        GGSel удаляет опции фоновой задачей: с `wait=True` метод ждёт, пока опций не станет
+        в списке активных (не дольше `timeout` секунд).
+        """
         ids = require_ids(option_ids, ErrorCode.INVALID_OPTION_PAYLOAD, "опции")
         await self._archive_options(ids, delete_all=False, locale=locale)
+        if wait:
+            await self._wait_options_gone(set(ids), timeout)
 
-    async def archive_all(self, *, locale: Locale | str = Locale.RU) -> None:
-        """Убирает все опции оффера."""
+    async def archive_all(self, *, wait: bool = True, timeout: float = 60, locale: Locale | str = Locale.RU) -> None:
+        """Убирает все опции оффера; с `wait=True` ждёт, пока список активных опций не опустеет."""
         await self._archive_options(None, delete_all=True, locale=locale)
+        if wait:
+            await self._wait_options_gone(None, timeout)
+
+    async def _wait_options_gone(self, ids: set[int] | None, timeout: float) -> None:
+        """Ждёт, пока опций `ids` (``None`` — всех) не будет среди активных; пауза растёт вдвое до 2 с."""
+        deadline = monotonic() + timeout
+        delay = 0.25
+        while True:
+            self._forget()
+            left = [option for option in (await self.list()).options if ids is None or option.id in ids]
+            if not left:
+                return
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise ExternalServiceException(
+                    "GGSel не убрал опции за отведённое время.",
+                    code=ErrorCode.ASYNC_JOB_TIMEOUT,
+                    context={"operation": Operation.ARCHIVE_OPTIONS, "left": len(left), "timeout": timeout},
+                )
+            await sleep(min(delay, remaining))
+            delay = min(delay * 2, 2.0)
 
     async def set_visibility(
             self,
@@ -179,12 +236,7 @@ class Options(ApiSection):
     async def _archive_options(self, ids: list[int] | None, *, delete_all: bool, locale) -> None:
         response = await self._fetch(
             Operation.ARCHIVE_OPTIONS,
-            self.v2.options.archive_options(
-                offer_id=self.offer_id,
-                options_ids=ids,
-                locale=locale,
-                delete_all=delete_all,
-            ),
+            archive_options_request(self.v2.options, self.offer_id, ids, delete_all=delete_all, locale=locale),
         )
         ensure_success(Operation.ARCHIVE_OPTIONS, response)
         self._forget()

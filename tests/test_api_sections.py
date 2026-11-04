@@ -647,10 +647,6 @@ async def test_options_read_create_and_visibility():
     assert body["options"][0]["type"] == "radio_button"
     assert (ContextName.OPTIONS, 5) not in cache.keys()
 
-    await options.archive(3)
-    assert options_api.archive_options.await_args.kwargs["options_ids"] == [3]
-    await options.archive_all()
-    assert options_api.archive_options.await_args.kwargs["delete_all"] is True
     await options.set_visibility({3: VisibilityStatus.HIDDEN})
     assert options_api.batch_update_options_visibility.await_args.kwargs["options"] == [
         {"id": 3, "status": str(VisibilityStatus.HIDDEN)}
@@ -660,6 +656,60 @@ async def test_options_read_create_and_visibility():
         await options.create()
     with pytest.raises(ValidationException):
         await options.archive()
+
+
+@async_test
+async def test_options_archive_sends_option_ids_and_waits(monkeypatch):
+    """
+    Что тестирует:
+        Удаление опций: ключ `option_ids` вместо `options_ids` ggsel_py и ожидание удаления.
+    Порядок действий:
+        Настоящий AsyncOption ggsel_py с подменённым вызовом клиента: archive(3) и archive_all();
+        список опций пустеет со второй проверки; затем опция не исчезает.
+    Ожидаемый результат:
+        Тело archive(3) — {"option_ids": [3], "delete_all": "false"}; archive_all() — как в ggsel_py;
+        методы ждут пустого списка; без удаления — ASYNC_JOB_TIMEOUT.
+    Что предотвращает:
+        Живой баг: GGSel отвечал INVALID_OPERATION на `options_ids`, а удаление шло фоном.
+    """
+    import json
+
+    from ggsel_py.api import category as ggsel_category
+    from ggsel_py.api.v2.options import AsyncOption
+    from ggselflow.api.sections import options as options_module
+
+    bodies, lists = [], []
+
+    async def request_and_parse(client, func_api, schema):
+        spec = func_api()
+        if spec["method"] == "delete":
+            bodies.append(json.loads(spec["data"]))
+            return SuccessObject(success=True, job_id="j")
+        return NS(data=lists.pop(0) if lists else [OPTION])
+
+    async def fast_sleep(delay):
+        return None
+
+    monkeypatch.setattr(options_module.ggsel_handlers, "async_request_and_parse", request_and_parse)
+    monkeypatch.setattr(ggsel_category, "async_request_and_parse", request_and_parse)
+    monkeypatch.setattr(options_module, "sleep", fast_sleep)
+    api = fake_api()
+    api.api_v2.options = AsyncOption(client=object())
+    options = GGSel(api, ContextCache()).options(5)
+
+    lists.extend([[OPTION], []])
+    await options.archive(3)
+    lists.extend([[OPTION], []])
+    await options.archive_all()
+    assert bodies == [
+        {"option_ids": [3], "delete_all": "false"},
+        {"options_ids": None, "delete_all": "true"},
+    ]
+    await options.archive(3, wait=False)
+    await options.archive_all(wait=False)
+    with pytest.raises(ExternalServiceException) as caught:
+        await options.archive_all(timeout=0.001)
+    assert caught.value.code == ErrorCode.ASYNC_JOB_TIMEOUT
 
 
 def test_option_models_and_visibility_validation():
