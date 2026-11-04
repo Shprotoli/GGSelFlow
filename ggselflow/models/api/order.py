@@ -3,6 +3,7 @@ from datetime import datetime
 
 from pydantic import Field, model_validator
 
+from ggselflow.enums import FeedbackType, InvoiceState
 from ggselflow.models.api.other import BuyerInfoData, UniqueCodeStateData
 from ggselflow.models.base import BaseSchema
 
@@ -19,8 +20,8 @@ class ProductData(BaseSchema):
 class FeedbackData(BaseSchema):
     deleted: bool | None = None
     feedback: str | None = None
-    # GGSel присылает тип отзыва строкой (`positive`/`negative`)
-    feedback_type: str | None = None
+    # GGSel присылает тип отзыва строкой (`positive`/`negative`); неизвестное значение остаётся строкой
+    feedback_type: FeedbackType | str | None = None
     positive: bool | None = None
     comment: str | None = None
 
@@ -28,7 +29,7 @@ class FeedbackData(BaseSchema):
     def _fill_positive(self) -> "FeedbackData":
         """Заполняет совместимое поле `positive` из `feedback_type`, если API не прислал его явно."""
         if self.positive is None and self.feedback_type is not None:
-            self.positive = self.feedback_type.lower() == "positive"
+            self.positive = str(self.feedback_type).lower() == FeedbackType.POSITIVE
         return self
 
 
@@ -42,7 +43,8 @@ class OrderData(BaseSchema):
     amount: float | None = None
     currency_type: str | None = None
 
-    invoice_state: int | None = None
+    # Неизвестный код состояния остаётся `int`: новый статус GGSel не должен ломать разбор заказа
+    invoice_state: InvoiceState | int | None = None
 
     purchase_date: datetime | None = None
     date_pay: datetime | None = None
@@ -75,6 +77,19 @@ class OrderData(BaseSchema):
     profit: float | None = None
 
     external_order_id: str | None = None
+
+    @property
+    def is_paid(self) -> bool:
+        """Заказ оплачен: состояние «оплачен» или «выполнен»."""
+        return self.invoice_state in (InvoiceState.PAID, InvoiceState.COMPLETED)
+
+    @property
+    def is_canceled(self) -> bool:
+        return self.invoice_state == InvoiceState.CANCELED
+
+    @property
+    def is_refunded(self) -> bool:
+        return self.invoice_state == InvoiceState.REFUNDED
 
     @property
     def unique_code(self) -> str | None:
