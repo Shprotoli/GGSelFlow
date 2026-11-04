@@ -78,7 +78,7 @@ class Options(ApiSection):
         self._jobs = jobs if jobs is not None else Jobs(api, cache)
 
     async def list(self) -> OfferOptionsData:
-        """Активные опции оффера (`list_active_offer_options`) через общий кэш Bot — тот же, что у `options_ctx`."""
+        """Активные опции оффера (`list_active_offer_options`) через общий кэш Bot — то же, что `options_ctx.all`."""
         return await self._context(OPTIONS_CONTEXT, self.offer_id)
 
     async def get(self, option_id: int, *, locale: Locale | str = Locale.RU) -> OptionData:

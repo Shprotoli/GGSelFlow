@@ -67,7 +67,7 @@ asyncio.run(bot.run())
 | `product_ctx` | `product_info` | `ProductInfoData` |
 | `chat_history_ctx` | `list_messages(count=100)` | `ChatHistoryData` (`buyer_messages`, `last_message`) |
 | `offer_ctx` | `get_offer` (V2) по ID товара события | `OfferData` (статус, цена, остаток `in_stock`, настройки выдачи) |
-| `options_ctx` | `list_active_offer_options` (V2) | `OfferOptionsData` (`find_variant(id)`) |
+| `options_ctx` | `order_ctx` + `list_active_offer_options` (V2) | `OfferOptionsData`: только опции и варианты, выбранные в заказе, выбор покупателя — в `OptionData.value`; `await result.options_ctx.all` — все опции товара |
 | `review_ctx` | из `order_ctx` (без отдельного запроса) | `FeedbackData` — отзыв покупателя на этот заказ, `None` — отзыва нет или он удалён |
 | `invoice_ctx` / `message_ctx` | без запроса | данные события |
 

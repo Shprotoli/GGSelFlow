@@ -56,7 +56,7 @@ async def test_new_contexts_use_product_id_and_shared_cache():
     first, second = result_for(api, cache), result_for(api, cache)
     await first.prefetch("offer", "options", "review")
     assert (await second.offer_ctx).price == 10
-    assert (await second.options_ctx).options[0].id == 3
+    assert (await second.options_ctx.all).options[0].id == 3
     review = await second.review_ctx
     assert (review.feedback, review.positive) == ("Всё отлично", True)
     api.api_v2.offers.get_offer.assert_awaited_once_with(id=7)
@@ -189,3 +189,80 @@ async def test_offer_handle_changes_offer_and_resets_contexts():
     assert (stock.offer_id, stock.variant_id) == (7, 9)
     assert result.offer.options.offer_id == 7
     assert result.offer.offer_id == 7
+
+
+OFFER_OPTIONS = [
+    {"id": 5501, "type": "radio_button", "title_ru": "Срок", "variants": [
+        {"id": 9101, "title_ru": "1 месяц", "price": 0},
+        {"id": 9102, "title_ru": "3 месяца", "price": 300},
+    ]},
+    {"id": 5502, "type": "text", "title_ru": "Ник", "variants": []},
+    {"id": 5503, "type": "check_box", "title_ru": "Дополнения", "variants": [
+        {"id": 9201, "title_ru": "Гарантия"}, {"id": 9202, "title_ru": "Подарок"}, {"id": 9203, "title_ru": "Нет"},
+    ]},
+    {"id": 5504, "type": "radio_button", "title_ru": "Не выбрана", "variants": [{"id": 9301}]},
+]
+
+
+@async_test
+async def test_options_ctx_returns_only_buyer_choice_and_all_returns_offer_options():
+    """
+    Что тестирует:
+        options_ctx — выбор покупателя в заказе; options_ctx.all — все опции товара.
+    Порядок действий:
+        Заказ выбрал вариант радио-кнопки, ввёл текст, отметил два флажка, выбрал скрытый
+        вариант, опцию, которой у товара больше нет, и прислал записи без ID.
+    Ожидаемый результат:
+        Только выбранные опции в порядке заказа, только выбранные варианты, значения в `value`;
+        удалённые опция и вариант строятся из заказа; .all — полный список; общий кэш не изменён.
+    Что предотвращает:
+        Список всех вариантов товара вместо того, что купил покупатель.
+    """
+    api = offer_api()
+    api.api_v2.options.list_active_offer_options.return_value = NS(data=OFFER_OPTIONS)
+    api.api_v1.orders.order_info.return_value = NS(retval=0, content={"content_id": 1, "options": [
+        {"id": 5501, "name": "Срок", "user_data": "3 месяца", "user_data_id": 9102},
+        {"id": "5502", "name": "Ник", "user_data": "Player123", "user_data_id": None},
+        {"id": 5503, "name": "Дополнения", "user_data": "Гарантия", "user_data_id": 9201},
+        {"id": 5503, "name": "Дополнения", "user_data": "Подарок", "user_data_id": "9202"},
+        {"id": 5503, "name": "Дополнения", "user_data": "Подарок", "user_data_id": 9202},
+        {"id": 5503, "name": "Дополнения", "user_data": "Скрытый", "user_data_id": 9299},
+        {"id": 7777, "name": "Удалённая", "user_data": 5, "user_data_id": 8888},
+        {"id": 7778, "name": 42},
+        {"id": None, "name": "Без ID"}, {"id": True}, {"id": "abc"},
+    ]})
+    result = result_for(api, ContextCache())
+    await result.prefetch("options")
+
+    chosen = await result.options_ctx
+    assert [option.id for option in chosen.options] == [5501, 5502, 5503, 7777, 7778]
+    period, nick, extras, deleted, unnamed = chosen.options
+    assert (unnamed.title_ru, unnamed.value, unnamed.variants) == ("42", None, [])
+    assert ([v.id for v in period.variants], period.value, period.title_ru) == ([9102], "3 месяца", "Срок")
+    assert (nick.variants, nick.value) == ([], "Player123")
+    assert [v.id for v in extras.variants] == [9201, 9202, 9299]
+    assert extras.variants[2].title_ru == "Скрытый"
+    assert extras.value == "Гарантия, Подарок, Скрытый"
+    assert (deleted.title_ru, deleted.value, deleted.variants[0].id) == ("Удалённая", "5", 8888)
+    assert chosen.find_variant(9102).price == 300
+
+    full = await result.options_ctx.all
+    assert [option.id for option in full.options] == [5501, 5502, 5503, 5504]
+    assert len(full.options[0].variants) == 2 and full.options[0].value is None
+    api.api_v2.options.list_active_offer_options.assert_awaited_once_with(offer_id=7)
+
+
+@async_test
+async def test_options_ctx_without_order_options_is_empty():
+    """
+    Что тестирует:
+        options_ctx заказа без опций.
+    Ожидаемый результат:
+        Пустой список опций, хотя у товара опции есть.
+    Что предотвращает:
+        Подстановку всех опций товара в заказ без выбора.
+    """
+    api = offer_api()
+    api.api_v2.options.list_active_offer_options.return_value = NS(data=OFFER_OPTIONS)
+    api.api_v1.orders.order_info.return_value = NS(retval=0, content={"content_id": 1})
+    assert (await result_for(api).options_ctx).options == []

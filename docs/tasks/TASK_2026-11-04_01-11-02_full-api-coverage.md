@@ -348,3 +348,12 @@ bot.ggsel, GGSel, ApiSection, Offers, Stock, Options, Jobs, TokenManager, apilog
 * `reviews_ctx` удалён, добавлен `review_ctx`: отзыв покупателя на заказ события из `order_ctx` (`OrderData.review` → `FeedbackData` или `None`, если отзыва нет, он пустой или удалён). Отдельного запроса нет.
 * `result.invalidate("review")` сбрасывает и заказ. Имя кэша `bot.ggsel.reviews.summary()` — `reviews_summary`, контекстом результата оно не является.
 * Тесты: 205 passed, покрытие 100%. README и NEW_FEATURES.md обновлены.
+
+## Дополнение: options_ctx — выбор покупателя
+
+Запрос: `options_ctx` должен возвращать то, что выбрал покупатель, а полный список опций товара — через отдельный атрибут.
+
+* `await result.options_ctx` — только опции и варианты из `order_ctx.options` (`id` опции, `user_data_id` варианта), сопоставленные с опциями товара; выбор покупателя — в новом поле `OptionData.value` (несколько значений одной опции — через запятую). Удалённые или скрытые опции и варианты строятся из данных заказа.
+* `await result.options_ctx.all` — прежнее поведение: все активные опции товара (`list_active_offer_options`).
+* Отдельного запроса нет: используются `order_ctx` и опции товара из общего кэша. Соответствие ID опций V1-заказа и V2-опций на живом заказе с опциями не проверено.
+* Тесты: 207 passed, покрытие 100%. README, NEW_FEATURES.md, живой тест обновлены.

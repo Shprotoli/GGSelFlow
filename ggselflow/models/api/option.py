@@ -35,6 +35,9 @@ class OptionData(BaseSchema):
     position: int | None = None
     has_splitted_products: bool | None = None
     variants: list[OptionVariantData] = Field(default_factory=list)
+    # Выбор покупателя из заказа (`user_data`): текст варианта или введённое значение.
+    # Заполняется только в `options_ctx` результата события; в ответах GGSel по офферу — None
+    value: str | None = None
 
 
 class OfferOptionsData(BaseSchema):
@@ -42,7 +45,7 @@ class OfferOptionsData(BaseSchema):
     options: list[OptionData] = Field(default_factory=list)
 
     def find_variant(self, variant_id: int) -> OptionVariantData | None:
-        """Вариант по ID, например `order_ctx.options[].user_data_id` [проверить соответствие на живом заказе]."""
+        """Вариант по ID, например `order_ctx.options[].user_data_id`."""
         for option in self.options:
             for variant in option.variants:
                 if variant.id == variant_id:

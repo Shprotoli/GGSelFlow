@@ -56,7 +56,7 @@ bot = Bot(
 | Контекст | Запрос | Модель | TTL |
 | --- | --- | --- | --- |
 | `offer_ctx` | `get_offer` (V2) | `OfferData`: статус, цена, остаток `in_stock`, настройки выдачи | 120 с |
-| `options_ctx` | `list_active_offer_options` (V2) | `OfferOptionsData`: опции и варианты, `find_variant(id)` | 300 с |
+| `options_ctx` | `order_ctx` + `list_active_offer_options` (V2) | `OfferOptionsData`: только опции и варианты, выбранные покупателем в этом заказе; выбор — в `OptionData.value`. `await result.options_ctx.all` — все опции товара | как у заказа и опций (120 и 300 с) |
 | `review_ctx` | из `order_ctx`, без отдельного запроса | `FeedbackData`: отзыв покупателя на этот заказ (`feedback`, `feedback_type`, `positive`, `comment`); `None` — отзыва нет | как у заказа, 120 с |
 
 ```python
@@ -69,9 +69,14 @@ async def on_order(result):
     if offer.status == OfferStatus.ACTIVE and offer.in_stock < 3:
         await result.answer("Спасибо за покупку! Товар скоро закончится.")
 
-    options = await result.options_ctx
-    for option in options.options:
-        print(option.title_ru, [variant.title_ru for variant in option.variants])
+    chosen = await result.options_ctx           # что выбрал покупатель в этом заказе
+    for option in chosen.options:
+        print(option.title_ru, "→", option.value)   # «Срок → 3 месяца», «Ник → Player123»
+        for variant in option.variants:         # только выбранные варианты
+            print("  вариант", variant.id, variant.price)
+
+    full = await result.options_ctx.all         # все опции и варианты товара, как в кабинете
+    print(len(full.options), "опций у товара")
 
     review = await result.review_ctx            # отзыв именно на этот заказ
     if review is not None and not review.positive:
