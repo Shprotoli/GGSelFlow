@@ -2,8 +2,7 @@ import asyncio
 import os
 import platform
 
-from ggselflow import Bot, F
-from ggselflow.models import MessageHandlerResult
+from ggselflow import Bot
 
 print("ggselflow — асинхронный фреймворк ботов для GGSel")
 print("Автор: Shprotoli")
@@ -12,12 +11,6 @@ print("ggsel_py: https://github.com/Shprotoli/py-GgselApi")
 print(f"Python {platform.python_version()}")
 
 bot = Bot(api_key=os.environ["GGSEL_API_KEY"], token=os.environ["GGSEL_TOKEN"])
-
-
-@bot.subscribe.message(F.message == "/ping")
-async def on_ping(result: MessageHandlerResult):
-    await result.answer("pong")
-    print(f"Чат {result.chat_id}: /ping -> pong")
 
 
 @bot.every(minutes=1, run_at_start=True)

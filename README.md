@@ -35,7 +35,7 @@ asyncio.run(bot.run())
 
 ## Docker
 
-Образ на Python 3.12 ставит зависимости из `requirements.txt`, ggsel_py (по умолчанию с GitHub, `Shprotoli/py-GgselApi`, ветка `main`) и ggselflow. По умолчанию запускается `docker/welcome_ggselflow.py`: печатает автора и ссылки на GitHub, раз в минуту запрашивает баланс и отвечает `pong` на сообщение покупателя `/ping`.
+Образ на Python 3.12 ставит зависимости из `requirements.txt`, ggsel_py (по умолчанию с GitHub, `Shprotoli/py-GgselApi`, ветка `main`) и ggselflow. По умолчанию запускается `docker/welcome_ggselflow.py`: печатает автора и ссылки на GitHub, раз в минуту запрашивает баланс.
 
 ```bash
 cp .env.example .env          # заполнить GGSEL_API_KEY и GGSEL_TOKEN
