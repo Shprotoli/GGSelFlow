@@ -84,8 +84,12 @@ async def test_iterators_walk_pages(api_key, credentials_token):
         assert isinstance(await ggsel.chats.list(unread_only=True, pagesize=5), Page)
 
         if env("GGSEL_SELLER_ID"):
+            # GGSel может отдать больше `rows` (живой прогон: rows=5 → 10 товаров), поэтому предел
+            # страниц проверяется сравнением с первой страницей, а не с `rows`
+            first_page = await ggsel.products.seller_goods(rows=5)
             goods = [item async for item in ggsel.products.iter_seller_goods(max_pages=1, rows=5)]
-            assert len(goods) <= 5 and all(isinstance(item, GoodsRowData) for item in goods)
+            assert [item.id_goods for item in goods] == [item.id_goods for item in first_page]
+            assert all(isinstance(item, GoodsRowData) for item in goods)
 
         product_id = (await last_sale(bot)).product.id
         reviews = [item async for item in ggsel.reviews.iter_reviews(product_id, max_pages=2, count=5)]
