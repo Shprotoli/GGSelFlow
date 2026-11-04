@@ -59,7 +59,8 @@ class Chats(ApiSection):
         )
         total_pages = field(response, "cnt_pages")
         return Page(
-            items=parse_list(Operation.LIST_CHATS, ChatData, field(response, "items")),
+            # GGSel присылает чаты с `id_i`/`email`/`product` = null: они пропускаются, как при опросе
+            items=parse_list(Operation.LIST_CHATS, ChatData, field(response, "items"), skip_invalid="id_i"),
             page=page,
             total_pages=total_pages,
             has_next=next_by_total(page, total_pages),

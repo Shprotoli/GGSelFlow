@@ -115,6 +115,10 @@ def test_parse_model_and_list_raise_response_validation_errors():
     assert caught.value.code == ErrorCode.INVALID_LIST_ITEM
     assert caught.value.context["index"] == 1
 
+    # skip_invalid: повреждённый элемент пропускается (в лог — ID и поля, без значений)
+    kept = parse_list(Operation.LIST_OFFERS, OfferData, [{"price": "x"}, OFFER], skip_invalid="id")
+    assert [item.id for item in kept] == [5]
+
 
 def test_checked_payload_rejects_undetected_and_failed_v1_responses():
     """
@@ -271,7 +275,8 @@ async def test_account_balance_cached_and_direct_and_receipts():
     assert api.api_v1.account.seller_balance_info.await_count == 2
 
     receipts = [
-        NS(retval=0, content={"items": [{"account_operation_id": 1}], "page": 1, "total_pages": 2, "has_next_page": True}),
+        NS(retval=0, content={"items": [{"account_operation_id": 1, "response": 5}], "page": 1, "total_pages": 2,
+                              "has_next_page": True}),
         NS(retval=0, content={"items": [{"account_operation_id": 2}], "page": 2, "total_pages": 2, "has_next_page": False}),
     ]
     api.api_v1.account.seller_receipts.side_effect = receipts
@@ -350,7 +355,11 @@ async def test_chats_send_messages_list_and_iteration():
     )
     assert (await ggsel.chats.messages(7, count=5))[0].message == "hi"
 
-    api.api_v1.chats.list_chats.side_effect = [NS(items=[chat()], cnt_pages=2), NS(items=[chat()], cnt_pages=2)]
+    broken = {"id_i": None, "email": None, "product": None, "last_message": "x"}
+    api.api_v1.chats.list_chats.side_effect = [
+        NS(items=[broken, chat()], cnt_pages=2), NS(items=[chat()], cnt_pages=2),
+    ]
+    # Чат с null-полями (реальный ответ GGSel) пропускается, остальные возвращаются
     assert len([item async for item in ggsel.chats.iter_chats(unread_only=True)]) == 2
     assert api.api_v1.chats.list_chats.await_args.kwargs["filter_new"] is True
 

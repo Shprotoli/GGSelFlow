@@ -42,4 +42,5 @@ class ReceiptData(BaseSchema):
     code_check_datetime: str | None = None
     date_free: str | None = None
     free_description: str | None = None
-    response: str | None = None
+    # Документация описывает строку, API присылает число (живой тест: 5)
+    response: int | str | None = None
