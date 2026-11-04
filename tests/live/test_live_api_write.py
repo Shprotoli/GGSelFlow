@@ -4,7 +4,7 @@
 Меняют данные в кабинете GGSel, поэтому запускаются только с ``GGSEL_LIVE_WRITE=1``:
 ``GGSEL_LIVE_WRITE=1 pytest -q -m live tests/live/test_live_api_write.py``.
 
-- Товар `GGSEL_LIVE_WRITE_OFFER_ID` (по умолчанию 102416491): пауза и запуск, цена +1 ₽.
+- Товар `GGSEL_LIVE_WRITE_OFFER_ID` (пусто — тестовый товар ниже): пауза и запуск, цена +1 ₽.
   Исходные цена и статус восстанавливаются в ``finally``.
 - Тестовый товар: создаётся с тестовыми названиями и сразу ставится на паузу; на паузе и остаётся.
   Его ID печатается в вывод теста: запишите его в `GGSEL_LIVE_TEST_OFFER_ID`, чтобы следующие
@@ -26,7 +26,6 @@ pytestmark = [
     pytest.mark.skipif(env("GGSEL_LIVE_WRITE") != "1", reason="запись в GGSel: запуск с GGSEL_LIVE_WRITE=1"),
 ]
 
-WRITE_OFFER_ID = int(env("GGSEL_LIVE_WRITE_OFFER_ID") or 102416491)
 TEST_TITLE_RU = "ТЕСТ ggselflow — не покупать"
 TEST_TITLE_EN = "TEST ggselflow - do not buy"
 
@@ -73,7 +72,8 @@ async def restore_status(bot, offer_id: int, status) -> None:
 async def test_pause_activate_and_price_on_seller_offer(api_key, credentials_token):
     """
     Что тестирует:
-        Паузу, запуск и изменение цены товара продавца через bot.ggsel.offers.
+        Паузу, запуск и изменение цены товара продавца через bot.ggsel.offers
+        (товар `GGSEL_LIVE_WRITE_OFFER_ID`, без него — тестовый товар).
     Порядок действий:
         Запоминает статус и цену. Только у активного товара: пауза и запуск (после запуска GGSel
         может отправить товар на модерацию, `on_review`). Затем цена +1 ₽ и проверка;
@@ -87,26 +87,27 @@ async def test_pause_activate_and_price_on_seller_offer(api_key, credentials_tok
     """
     async with live_bot(api_key, credentials_token) as bot:
         offers = bot.ggsel.offers
-        original = await offers.get(WRITE_OFFER_ID)
-        print(f"Товар {WRITE_OFFER_ID}: статус {original.status}, цена {original.price}")
+        offer_id = int(env("GGSEL_LIVE_WRITE_OFFER_ID") or await ensure_test_offer(bot))
+        original = await offers.get(offer_id)
+        print(f"Товар {offer_id}: статус {original.status}, цена {original.price}")
         if original.status not in (OfferStatus.ACTIVE, OfferStatus.PAUSED):
-            pytest.skip(f"товар {WRITE_OFFER_ID} в статусе {original.status}: тест меняет только active/paused")
+            pytest.skip(f"товар {offer_id} в статусе {original.status}: тест меняет только active/paused")
         try:
             if original.status == OfferStatus.ACTIVE:
-                await offers.pause(WRITE_OFFER_ID)
-                assert (await offers.get(WRITE_OFFER_ID)).status == OfferStatus.PAUSED
-                await offers.activate(WRITE_OFFER_ID)
-                assert (await offers.get(WRITE_OFFER_ID)).status in (OfferStatus.ACTIVE, OfferStatus.ON_REVIEW)
+                await offers.pause(offer_id)
+                assert (await offers.get(offer_id)).status == OfferStatus.PAUSED
+                await offers.activate(offer_id)
+                assert (await offers.get(offer_id)).status in (OfferStatus.ACTIVE, OfferStatus.ON_REVIEW)
 
-            changed = await offers.set_price(WRITE_OFFER_ID, original.price + 1)
+            changed = await offers.set_price(offer_id, original.price + 1)
             assert isinstance(changed, OfferData)
-            assert (await offers.get(WRITE_OFFER_ID)).price == pytest.approx(original.price + 1)
+            assert (await offers.get(offer_id)).price == pytest.approx(original.price + 1)
         finally:
-            await offers.set_price(WRITE_OFFER_ID, original.price)
-            restored = await offers.get(WRITE_OFFER_ID)
+            await offers.set_price(offer_id, original.price)
+            restored = await offers.get(offer_id)
             if restored.status != original.status:
-                await restore_status(bot, WRITE_OFFER_ID, original.status)
-                restored = await offers.get(WRITE_OFFER_ID)
+                await restore_status(bot, offer_id, original.status)
+                restored = await offers.get(offer_id)
             assert restored.price == pytest.approx(original.price)
             assert restored.status in (original.status, OfferStatus.ON_REVIEW)
 

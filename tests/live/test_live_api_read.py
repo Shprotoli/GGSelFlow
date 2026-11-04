@@ -27,13 +27,9 @@ from ggselflow.models.api import (
     StockItemData,
     UniqueCodeData,
 )
-from tests.live.conftest import Secret, env
+from tests.live.conftest import Secret, env, last_sale
 
 pytestmark = pytest.mark.live
-
-# Заказ и товар живых тестов чтения (те же, что в test_live_flow.py)
-ORDER_ID = 33455315
-PRODUCT_ID = 102238375
 
 
 def live_test(timeout: float = 60):
@@ -137,14 +133,15 @@ async def test_categories_v1_and_v2(api_key, credentials_token):
 async def test_chats_and_messages(api_key, credentials_token):
     """
     Что тестирует:
-        Страницу чатов и сообщения тестового заказа.
+        Страницу чатов и сообщения последнего заказа продавца.
     Ожидаемый результат:
         Page[ChatData]; список MessageData.
     """
     async with live_bot(api_key, credentials_token) as bot:
         chats = await bot.ggsel.chats.list(pagesize=5)
         assert isinstance(chats, Page)
-        messages = await bot.ggsel.chats.messages(ORDER_ID, count=5)
+        sale = await last_sale(bot)
+        messages = await bot.ggsel.chats.messages(sale.invoice_id, count=5)
         assert isinstance(messages, list)
 
 
@@ -159,8 +156,10 @@ async def test_orders_last_sales_info_and_unique_code(api_key, credentials_token
     async with live_bot(api_key, credentials_token) as bot:
         sales = await bot.ggsel.orders.last_sales(top=5)
         assert all(isinstance(sale, InvoiceData) for sale in sales)
-        order = await bot.ggsel.orders.info(ORDER_ID)
-        assert isinstance(order, OrderData)
+        if not sales:
+            pytest.skip("у продавца нет продаж")
+        order = await bot.ggsel.orders.info(sales[0].invoice_id)
+        assert isinstance(order, OrderData) and order.item_id == sales[0].product.id
         if env("GGSEL_LIVE_UNIQUE_CODE"):
             code = await bot.ggsel.orders.check_code(request.getfixturevalue("unique_code"))
             assert isinstance(code, UniqueCodeData)
@@ -170,14 +169,15 @@ async def test_orders_last_sales_info_and_unique_code(api_key, credentials_token
 async def test_products_info_list_and_seller_goods(api_key, credentials_token):
     """
     Что тестирует:
-        Карточку товара, список товаров по ID и товары продавца.
+        Карточку товара, список товаров по ID и товары продавца (товар — из последней продажи).
     Ожидаемый результат:
-        ProductInfoData; строка тестового товара в списке; товары продавца, если задан GGSEL_SELLER_ID.
+        ProductInfoData; строка этого товара в списке; товары продавца, если задан GGSEL_SELLER_ID.
     """
     async with live_bot(api_key, credentials_token) as bot:
-        assert isinstance(await bot.ggsel.products.info(PRODUCT_ID), ProductInfoData)
-        page = await bot.ggsel.products.list_v1([PRODUCT_ID])
-        assert [row.id_goods for row in page] == [PRODUCT_ID]
+        product_id = (await last_sale(bot)).product.id
+        assert isinstance(await bot.ggsel.products.info(product_id), ProductInfoData)
+        page = await bot.ggsel.products.list_v1([product_id])
+        assert [row.id_goods for row in page] == [product_id]
         if env("GGSEL_SELLER_ID"):
             goods = await bot.ggsel.products.seller_goods(seller_id=int(env("GGSEL_SELLER_ID")), rows=5)
             assert isinstance(goods, Page)
@@ -187,27 +187,29 @@ async def test_products_info_list_and_seller_goods(api_key, credentials_token):
 async def test_reviews_summary_and_page(api_key, credentials_token):
     """
     Что тестирует:
-        Сводку отзывов и страницу отзывов тестового товара.
+        Сводку отзывов и страницу отзывов товара последней продажи.
     Ожидаемый результат:
         ReviewsSummaryData; Page[ReviewData].
     """
     async with live_bot(api_key, credentials_token) as bot:
-        assert isinstance(await bot.ggsel.reviews.summary(PRODUCT_ID), ReviewsSummaryData)
-        assert isinstance(await bot.ggsel.reviews.list(PRODUCT_ID, count=5), Page)
+        product_id = (await last_sale(bot)).product.id
+        assert isinstance(await bot.ggsel.reviews.summary(product_id), ReviewsSummaryData)
+        assert isinstance(await bot.ggsel.reviews.list(product_id, count=5), Page)
 
 
 @live_test(timeout=120)
 async def test_offers_options_and_stock(api_key, credentials_token):
     """
     Что тестирует:
-        Оффер V2 тестового товара, список офферов (оба типа выдачи), опции и склад.
+        Оффер V2 товара последней продажи, список офферов (оба типа выдачи), опции и склад.
     Ожидаемый результат:
         OfferData с тем же ID, что у товара V1; страницы офферов; OfferOptionsData;
         StockItemData и число товаров в наличии.
     """
     async with live_bot(api_key, credentials_token) as bot:
-        offer = await bot.ggsel.offers.get(PRODUCT_ID)
-        assert isinstance(offer, OfferData) and offer.id == PRODUCT_ID
+        product_id = (await last_sale(bot)).product.id
+        offer = await bot.ggsel.offers.get(product_id)
+        assert isinstance(offer, OfferData) and offer.id == product_id
 
         page = await bot.ggsel.offers.list(limit=5)
         assert all(isinstance(item, OfferData) for item in page)
@@ -216,13 +218,13 @@ async def test_offers_options_and_stock(api_key, credentials_token):
         paused = await bot.ggsel.offers.list(status=OfferStatus.PAUSED, delivery=DeliveryType.MANUAL, limit=5)
         assert isinstance(paused, Page)
 
-        options = await bot.ggsel.options(PRODUCT_ID).list()
+        options = await bot.ggsel.options(product_id).list()
         assert isinstance(options, OfferOptionsData)
         if options.options:
-            option = await bot.ggsel.options(PRODUCT_ID).get(options.options[0].id)
+            option = await bot.ggsel.options(product_id).get(options.options[0].id)
             assert option.id == options.options[0].id
 
-        stock = bot.ggsel.stock(PRODUCT_ID)
+        stock = bot.ggsel.stock(product_id)
         items = await stock.list()
         assert all(isinstance(item, StockItemData) for item in items)
         assert await stock.count() >= 0

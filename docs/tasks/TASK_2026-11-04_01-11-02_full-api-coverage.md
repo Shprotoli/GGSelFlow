@@ -330,3 +330,13 @@ Bot опрашивал чаты и продажи; ручная работа с 
 ## Ключевые слова для поиска
 
 bot.ggsel, GGSel, ApiSection, Offers, Stock, Options, Jobs, TokenManager, apilogin, valid_thru, paginate, Page, OfferPatch, OfferCreate, OptionCreate, VariantUpsert, offer_ctx, options_ctx, reviews_ctx, check_unique_code, OfferHandle, result.offer, Scheduler, bot.every, EventRegistry, Signal, SignalResult, bot.events, ggselflow/api/sections, ggselflow/signals.py, ggselflow/scheduler.py
+
+## Дополнение: живые тесты без данных конкретного продавца
+
+Запрос: живые тесты не должны включать ID или другую информацию, которая у разных пользователей разная.
+
+* Убраны `ORDER_ID = 33455315`, `PRODUCT_ID = 102238375` и ID 102416491 по умолчанию.
+* Заказ и товар берутся из последней продажи аккаунта (`tests/live/conftest.py: last_sale`); без продаж тест пропускается.
+* Контексты заказа проверяются по заказу и товару из `GGSEL_LIVE_UNIQUE_CODE`.
+* Пауза, запуск и цена — товар `GGSEL_LIVE_WRITE_OFFER_ID`, без него тестовый товар (`GGSEL_LIVE_TEST_OFFER_ID` или созданный тестом).
+* `.env.test.example` и README обновлены.
