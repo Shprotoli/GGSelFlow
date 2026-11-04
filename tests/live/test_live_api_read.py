@@ -249,6 +249,9 @@ async def test_result_contexts_on_real_order(api_key, credentials_token):
         result.bind(bot.subscribe.api, ContextCache())
         await result.prefetch("offer", "options", "review")
         assert (await result.offer_ctx).id == result.product_id
-        assert isinstance(await result.options_ctx, OfferOptionsData)
+        chosen, full = await result.options_ctx, await result.options_ctx.all
+        assert isinstance(chosen, OfferOptionsData) and isinstance(full, OfferOptionsData)
+        # Выбранные опции — подмножество опций заказа, а не все опции товара
+        assert len(chosen.options) <= len((await result.order_ctx).options)
         review = await result.review_ctx
         assert review is None or isinstance(review, FeedbackData)

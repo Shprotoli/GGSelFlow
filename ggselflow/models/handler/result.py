@@ -1,6 +1,6 @@
 from abc import abstractmethod
 from asyncio import Lock, gather
-from collections.abc import Hashable
+from collections.abc import Generator, Hashable
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from ggsel_py import GgselApiMaster
@@ -16,6 +16,8 @@ from ggselflow.models.api import (
     MessageData,
     OfferData,
     OfferOptionsData,
+    OptionData,
+    OptionVariantData,
     OrderData,
     ProductInfoData,
     UniqueCodeData,
@@ -44,6 +46,76 @@ def _context_names(names: tuple[ContextName | str, ...]) -> list[ContextName]:
             f"Неизвестный контекст. Допустимые имена: {', '.join(ContextName)}.",
             cause=error,
         ) from error
+
+
+def _order_option_id(value: Any) -> int | None:
+    """ID из ответа `order_info`: целое число или строка с цифрами; иначе None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value)
+    return None
+
+
+def selected_options(order: OrderData, offer_options: OfferOptionsData) -> OfferOptionsData:
+    """
+    Опции, выбранные в заказе: `order.options` (`id` опции, `user_data_id` варианта, `user_data`)
+    сопоставляются с опциями товара. Остаются только выбранные варианты; выбор покупателя — в `value`.
+
+    Опция или вариант, которых уже нет среди активных у товара (удалены или скрыты),
+    не теряются: они строятся из данных заказа (название и выбранное значение).
+    """
+    by_id = {option.id: option for option in offer_options.options}
+    selected: dict[int, OptionData] = {}
+    values: dict[int, list[str]] = {}
+    for entry in order.options:
+        option_id = _order_option_id(entry.get("id"))
+        if option_id is None:
+            continue
+        variant_id = _order_option_id(entry.get("user_data_id"))
+        user_data = entry.get("user_data")
+        value = None if user_data is None else str(user_data)
+
+        option = selected.get(option_id)
+        if option is None:
+            source = by_id.get(option_id)
+            if source is None:
+                name = entry.get("name")
+                option = OptionData(id=option_id, title_ru=None if name is None else str(name))
+            else:
+                option = source.model_copy(update={"variants": []})
+            selected[option_id] = option
+        chosen = values.setdefault(option_id, [])
+        if value is not None and value not in chosen:
+            # Несколько значений одной опции (например, флажки): значения через запятую, без повторов
+            chosen.append(value)
+        option.value = ", ".join(chosen) or None
+
+        if variant_id and all(variant.id != variant_id for variant in option.variants):
+            source = by_id.get(option_id)
+            variant = next((item for item in source.variants if item.id == variant_id), None) if source else None
+            option.variants.append(variant or OptionVariantData(id=variant_id, title_ru=value))
+    return OfferOptionsData(options=list(selected.values()))
+
+
+class OptionsContext:
+    """
+    ``result.options_ctx``: ``await`` — опции, выбранные в заказе события;
+    ``await result.options_ctx.all`` — все опции товара события.
+    """
+
+    def __init__(self, result: "HandlerResult"):
+        self._result = result
+
+    def __await__(self) -> Generator[Any, None, OfferOptionsData]:
+        return self._result._selected_options().__await__()
+
+    @property
+    def all(self):
+        """Все активные опции и варианты товара события (`list_active_offer_options`)."""
+        return self._result._all_options()
 
 
 class HandlerResult(BaseSchema):
@@ -168,9 +240,22 @@ class HandlerResult(BaseSchema):
         return await self._get_ctx(OFFER_CONTEXT, self.product_id)
 
     @property
-    async def options_ctx(self) -> OfferOptionsData:
-        """Активные опции и варианты оффера (`list_active_offer_options`)."""
+    def options_ctx(self) -> "OptionsContext":
+        """
+        Опции заказа события: ``await result.options_ctx`` — только то, что выбрал покупатель
+        (выбранные варианты и введённые значения в `OptionData.value`).
+
+        ``await result.options_ctx.all`` — все активные опции и варианты товара события
+        (`list_active_offer_options`), как они настроены в кабинете.
+        """
+        return OptionsContext(self)
+
+    async def _all_options(self) -> OfferOptionsData:
         return await self._get_ctx(OPTIONS_CONTEXT, self.product_id)
+
+    async def _selected_options(self) -> OfferOptionsData:
+        order, offer_options = await gather(self.order_ctx, self._all_options())
+        return selected_options(order, offer_options)
 
     @property
     async def review_ctx(self) -> FeedbackData | None:
