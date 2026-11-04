@@ -80,6 +80,8 @@ asyncio.run(bot.run())
 - `await result.check_unique_code(code)` проверяет произвольный код (например, присланный в чат) через общий кэш и не подменяет `unique_code_ctx` заказа.
 - `result.offer` — действия с оффером товара события: `await result.offer.pause()`, `activate()`, `set_price(199)`, `patch(OfferPatch(...))`, `result.offer.stock()`, `result.offer.options`. После изменения `offer_ctx`, `product_ctx` и `options_ctx` результата и записи общего кэша сбрасываются.
 
+Все новые возможности с примерами по блокам — в [NEW_FEATURES.md](NEW_FEATURES.md).
+
 ## Токен V1
 
 `Bot(api_key=..., token=...)` работает как раньше. Вместо готового токена можно передать ID продавца и секретный ключ API:
