@@ -122,8 +122,11 @@ async def test_categories_v1_and_v2(api_key, credentials_token):
         Списки CategoryData и CategoryV1Data разбираются; поиск по «Steam» что-то находит.
     """
     async with live_bot(api_key, credentials_token) as bot:
-        roots = await bot.ggsel.categories.children(0, limit=5)
+        roots = await bot.ggsel.categories.children(limit=5)
         assert roots.items and all(isinstance(item, CategoryData) for item in roots)
+        assert all(item.has_children for item in roots)
+        children = await bot.ggsel.categories.children(roots.items[0].id, limit=5)
+        assert children.items
         found = await bot.ggsel.categories.search("Steam", limit=5)
         assert found.items
         v1 = await bot.ggsel.categories.all_v1(count=1)
