@@ -58,6 +58,7 @@ class Products(ApiSection):
         Товары продавца (`all_products_for_seller`).
 
         :param seller_id: ID продавца; по умолчанию — `seller_id`, с которым создан Bot.
+        :param rows: Желаемый размер страницы. GGSel может вернуть больше (живой тест: при `rows=5` — 10).
         """
         seller_id = seller_id if seller_id is not None else self._seller_id
         require_ids((seller_id,) if seller_id is not None else (), ErrorCode.MISSING_SELLER_CREDENTIALS, "seller_id")
