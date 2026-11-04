@@ -4,7 +4,10 @@ from ggsel_py import GgselApiMaster, AsyncGClient
 
 import ggselflow.globals as gg_globals
 from ggselflow.handlers import Handler, ChatHandler, OrderHandler
+from ggselflow.api.auth import TokenManager
 from ggselflow.api.contexts import ContextCache
+from ggselflow.api.facade import GGSel
+from ggselflow.signals import EventRegistry
 from ggselflow.filters.field import Filter, combine
 from ggselflow.handlers.seen_events import SeenChats, SeenSales
 from ggselflow.settings import LAST_SALES_TOP, validate_credentials
@@ -15,16 +18,23 @@ logger = GLogger(__name__)
 
 class EventDispatcher:
     api: GgselApiMaster | None = None
+    token_manager: TokenManager | None = None
 
     def __init__(
             self,
             api_key: str,
-            token: str,
+            token: str = "",
             receive_unread_on_start: bool = False,
+            seller_id: int | None = None,
+            api_secret: str | None = None,
     ):
-        validate_credentials(api_key, token)
+        validate_credentials(api_key, token, seller_id, api_secret)
         self._init_api(api_key, token)
+        if api_secret is not None:
+            # Токен V1 получается и обновляется сам: перед первым запросом и до истечения срока
+            self.token_manager = TokenManager(self.api, seller_id, api_secret).attach()
         self._init_handlers(receive_unread_on_start)
+        self._init_sections(seller_id)
 
         self._subscribed_events = {}
 
@@ -89,6 +99,13 @@ class EventDispatcher:
             SeenSales(),
             context_cache=self.context_cache,
         )
+
+    def _init_sections(self, seller_id: int | None = None):
+        """Ручные запросы `bot.ggsel` и пользовательские события `bot.events` делят API и кэш с обработчиками."""
+        self.ggsel = GGSel(self.api, self.context_cache, seller_id=seller_id)
+        self.events = EventRegistry(api=self.api, context_cache=self.context_cache)
+        gg_globals.ggsel = self.ggsel
+        gg_globals.events = self.events
 
     def _init_api(
             self,

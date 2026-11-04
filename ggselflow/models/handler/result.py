@@ -1,7 +1,7 @@
 from abc import abstractmethod
 from asyncio import Lock, gather
 from collections.abc import Hashable
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 from ggsel_py import GgselApiMaster
 from pydantic import PrivateAttr
@@ -14,17 +14,26 @@ from ggselflow.models.api import (
     ChatHistoryData,
     InvoiceData,
     MessageData,
+    OfferData,
+    OfferOptionsData,
     OrderData,
     ProductInfoData,
+    ReviewsSummaryData,
     UniqueCodeData,
 )
 from ggselflow.models.handler.context_interaction import InteractionChat
 from ggselflow.models.handler.contexts import (
     CHAT_HISTORY_CONTEXT,
+    OFFER_CONTEXT,
+    OPTIONS_CONTEXT,
     ORDER_CONTEXT,
     PRODUCT_CONTEXT,
+    REVIEWS_CONTEXT,
     UNIQUE_CODE_CONTEXT,
 )
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ggselflow.models.handler.offer_interaction import OfferHandle
 
 
 def _context_names(names: tuple[ContextName | str, ...]) -> list[ContextName]:
@@ -61,6 +70,11 @@ class HandlerResult(BaseSchema):
     def bind_context_cache(self, cache: ContextCache | None) -> None:
         """Подключает общий кэш контекстов Bot; без него контексты кэшируются только в этом результате."""
         self._context_cache = cache
+
+    @property
+    def context_cache(self) -> ContextCache | None:
+        """Общий кэш контекстов Bot, к которому привязан результат."""
+        return self._context_cache
 
     def bind(
             self,
@@ -109,7 +123,14 @@ class HandlerResult(BaseSchema):
 
     async def prefetch(self, *names: ContextName | str) -> None:
         """Загружает несколько контекстов параллельно, например ``await result.prefetch("order", "product")``."""
-        await gather(*(getattr(self, f"{name}_ctx") for name in _context_names(names)))
+        names = _context_names(names)
+        missing = [name for name in names if not hasattr(type(self), f"{name}_ctx")]
+        if missing:
+            raise ValidationException(
+                f"У результата события нет контекста: {', '.join(missing)}.",
+                context={"contexts": [str(name) for name in missing]},
+            )
+        await gather(*(getattr(self, f"{name}_ctx") for name in names))
 
     @property
     async def order_ctx(self) -> OrderData:
@@ -137,6 +158,46 @@ class HandlerResult(BaseSchema):
     async def chat_history_ctx(self) -> ChatHistoryData:
         """Последние сообщения чата заказа (до 100): `list_messages` без флага `newer`."""
         return await self._get_ctx(CHAT_HISTORY_CONTEXT, self.chat_id)
+
+    @property
+    async def offer_ctx(self) -> OfferData:
+        """Оффер V2 товара события (`get_offer`): статус, цена, остаток, настройки выдачи."""
+        return await self._get_ctx(OFFER_CONTEXT, self.product_id)
+
+    @property
+    async def options_ctx(self) -> OfferOptionsData:
+        """Активные опции и варианты оффера (`list_active_offer_options`)."""
+        return await self._get_ctx(OPTIONS_CONTEXT, self.product_id)
+
+    @property
+    async def reviews_ctx(self) -> ReviewsSummaryData:
+        """Сводка отзывов о товаре (`user_reviews`): число хороших и плохих, последние отзывы."""
+        return await self._get_ctx(REVIEWS_CONTEXT, self.product_id)
+
+    async def check_unique_code(self, code: str) -> UniqueCodeData:
+        """
+        Проверяет произвольный уникальный код, например присланный покупателем в чате.
+
+        В отличие от `unique_code_ctx` результат не запоминается в этом событии:
+        каждый код — свой ключ общего кэша Bot.
+        """
+        # Импорт внутри метода: разделы API импортируют модели, а модели — этот модуль
+        from ggselflow.api.sections.orders import normalize_unique_code
+
+        code = normalize_unique_code(code)
+        if self._context_cache is not None:
+            value = await self._context_cache.get(UNIQUE_CODE_CONTEXT, self.api, code)
+        else:
+            value = await UNIQUE_CODE_CONTEXT.fetch(self.api, code)
+        value.bind_api(self.api)
+        return value
+
+    @property
+    def offer(self) -> "OfferHandle":
+        """Действия с оффером товара события: ``await result.offer.pause()``, ``result.offer.stock()``."""
+        from ggselflow.models.handler.offer_interaction import OfferHandle
+
+        return OfferHandle(self)
 
     @property
     @abstractmethod
