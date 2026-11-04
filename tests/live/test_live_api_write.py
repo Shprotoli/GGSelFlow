@@ -211,6 +211,19 @@ async def test_options_variants_and_splitted_stock_on_test_offer(api_key, creden
             await options.set_variants_visibility(option_id, {variants[1].id: VisibilityStatus.HIDDEN})
             await options.set_visibility({option_id: VisibilityStatus.ACTIVE})
 
+            # Скрыть можно только необязательную опцию: radio_button всегда обязательна, поэтому check_box
+            checkbox = (await options.create(OptionCreate(
+                type=OptionType.CHECKBOX, title_ru="Тестовый флажок", title_en="Test checkbox", is_required=False,
+            )))[0]
+            await options.upsert_variants(
+                checkbox.id,
+                VariantUpsert(title_ru="Да", title_en="Yes", price=0, is_default=True),
+                VariantUpsert(title_ru="Нет", title_en="No", price=0, position=1),
+            )
+            await options.set_visibility({checkbox.id: VisibilityStatus.HIDDEN})
+            assert str((await options.get(checkbox.id)).status) == VisibilityStatus.HIDDEN
+            await options.archive(checkbox.id)
+
             stock = bot.ggsel.stock(offer_id, variant_id=variants[0].id)
             await stock.add([f"TEST-VARIANT-{int(time())}"])
             assert await stock.count() == 1

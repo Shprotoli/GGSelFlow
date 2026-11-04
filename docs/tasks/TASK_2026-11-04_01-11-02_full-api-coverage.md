@@ -5,7 +5,7 @@
 * **Дата:** 2026-11-04
 * **Время:** 01:11:02
 * **Файл задачи:** TASK_2026-11-04_01-11-02_full-api-coverage.md
-* **Статус:** выполнено частично
+* **Статус:** выполнено
 
 ## Исходный запрос
 
@@ -15,7 +15,7 @@
 
 ## Краткое описание задачи
 
-Реализован план `IMPLEMENTATION_PLAN_FULL_API_2026-11-04.md`: все методы ggsel_py доступны через `bot.ggsel` (V1 и V2, включая запись офферов, склада, опций и вариантов), токен V1 получается и обновляется по `seller_id` + `api_secret`, добавлены `@bot.every` и пользовательские события `bot.events`, новые контексты результата и `result.offer`. Юнит-тесты покрывают весь код (100% строк и ветвлений), добавлены живые тесты на чтение и запись. Живые тесты ещё не запускались на реальном API (контейнер разработки не имеет доступа к GGSel), поэтому статус — «выполнено частично».
+Реализован план `IMPLEMENTATION_PLAN_FULL_API_2026-11-04.md`: все методы ggsel_py доступны через `bot.ggsel` (V1 и V2, включая запись офферов, склада, опций и вариантов), токен V1 получается и обновляется по `seller_id` + `api_secret`, добавлены `@bot.every` и пользовательские события `bot.events`, новые контексты результата и `result.offer`. Юнит-тесты покрывают весь код (100% строк и ветвлений), добавлены живые тесты на чтение и запись. Живые тесты прогнаны на ПК владельца через Remote Control; найденные ими ошибки исправлены (изменение 6).
 
 ---
 
@@ -217,6 +217,49 @@ Bot принимал только готовый `token`.
 
 Известных побочных эффектов нет.
 
+### Изменение 6: исправления по живым тестам
+
+#### Что изменено
+
+* `ggselflow/api/auth.py`: `GGSEL_TIMEZONE` — фиксированное UTC+3 вместо `ZoneInfo("Europe/Moscow")`.
+* `ggselflow/api/sections/base.py`: `parse_list(..., skip_invalid=...)`; `chats.list` и `orders.last_sales` пропускают элементы с null-полями с предупреждением.
+* `ggselflow/models/api/account.py`: `ReceiptData.response: int | str | None`.
+* `ggselflow/api/sections/categories.py`: `root_categories_request` — корни без `parent_id`.
+* `ggselflow/api/calls.py`: `_v2_errors`, `_v2_error_descriptions` — ошибки V2 из `UndetectedObject(data={"errors": ...})`, описания в `context["error_descriptions"]`.
+* `ggselflow/api/sections/stock.py`: `count()` по длине списка; `archive()`/`archive_all()` с `wait=True` ждут удаления.
+* `ggselflow/enums.py`: `OfferStatus.ON_REVIEW`.
+* `ggselflow/api/sections/options.py`: `set_visibility`/`set_variants_visibility` через `_call`; `archive_options_request` с ключом `option_ids`; `archive()`/`archive_all()` ждут удаления.
+* `ggselflow/api/sections/jobs.py`, `ggselflow/models/api/job.py`: разбор `{"data": {...}}` и `results` строкой JSON.
+* `ggselflow/models/api/option.py`: `OptionCreate` запрещает необязательную radio_button.
+* `tests/live/*`: тест 102416491 не запускает приостановленный товар; уборка в `finally`; проверка скрытия на check_box.
+
+#### Зачем
+
+Живые прогоны показали расхождения реального API с документацией и ggsel_py.
+
+#### Поведение до
+
+Импорт падал на Windows без `tzdata`; `chats.list` падал на чате с `id_i: null`; `children(0)` возвращал пустой список; `stock.count()` возвращал 999 при 3 кодах; удаление опций давало `INVALID_OPERATION`; ожидание фоновой задачи падало с «неожиданным форматом»; успешные ответы методов без схемы считались ошибкой; `activate()` приостановленного товара 102416491 отправил его на модерацию.
+
+#### Поведение после
+
+Все 20 живых тестов проходят (чтение 16/16, запись 4/4 дважды подряд); товары возвращаются в исходное состояние.
+
+#### Детали реализации
+
+Обходы ошибок ggsel_py собирают запрос описанием метода ggsel_py (`Endpoint.build`) и вызывают `ggsel_py.tools.handlers.async_request_and_parse`, поэтому лимиты и повторы ggsel_py сохраняются; сам ggsel_py не менялся.
+
+#### Связанные файлы
+
+* `ggselflow/api/sections/options.py`
+* `ggselflow/api/sections/stock.py`
+* `ggselflow/api/sections/categories.py`
+* `ggselflow/api/calls.py`
+
+#### Побочные эффекты
+
+`stock.archive*()` и `options.archive*()` по умолчанию ждут удаления (до 30 и 60 с); `wait=False` возвращает прежнее поведение.
+
 ---
 
 ## Архитектурные решения
@@ -260,16 +303,17 @@ Bot опрашивал чаты и продажи; ручная работа с 
 ## Тестирование и проверка
 
 * `/home/user/venv/bin/python -m pytest -q --cov=ggselflow --cov-branch --cov-report=term-missing` — 196 passed, 20 skipped; покрытие строк и ветвлений 100% (с локальным `.coveragerc`). Запуск повторён трижды без нестабильных результатов.
-* `pytest -q -m live tests/live` в контейнере разработки — 20 skipped (нет ключей и доступа к GGSel API).
-* Живые тесты чтения и записи на реальном API не запускались.
+* `pytest -q -m live tests/live` в контейнере разработки — 20 skipped (нет доступа к GGSel API).
+* На ПК владельца (`D:\ggsel_flow`, Remote Control): юнит-тесты 200 passed, 100%; живое чтение `tests/live/test_live_flow.py` + `tests/live/test_live_api_read.py` — 16 passed; живая запись `GGSEL_LIVE_WRITE=1 tests/live/test_live_api_write.py` — 4 passed в двух прогонах подряд. Тестовый товар — 104028025 (на паузе, без кодов и опций).
 
 ---
 
 ## Риски и известные проблемы
 
-* Живые тесты не прогонялись: формат ответов V2 записи (`create_offer`, `create_many`, `create_or_update_variants`, `archive_option_variants_asynchronously`) проверен только по документации и ggsel_py.
-* Для живых тестов `TokenManager` и `seller_goods` нужны `GGSEL_SELLER_ID` и `GGSEL_API_SECRET` в `.env.test`.
-* Тест записи создаёт новый тестовый товар при каждом запуске без `GGSEL_LIVE_TEST_OFFER_ID`.
+* В `.env.test` владельца `GGSEL_API_SECRET` содержит JWT; `apilogin` принимает API-ключ V2. До исправления файла живые прогоны подставляли значение только в процессе.
+* Обходы ошибок ggsel_py (`root_categories_request`, `archive_options_request`, разбор `Jobs.get`) зависят от внутреннего устройства ggsel_py (`Endpoint.build`); после исправления ggsel_py их можно убрать.
+* Первый прогон теста записи запустил приостановленный товар 102416491, и GGSel отправил его на модерацию; после модерации он вернулся в `paused`, цена восстановлена. Тест исправлен.
+* В ggsel_py `AsyncGClient.request` передаёт тело как `data=<str>`, httpx выдаёт DeprecationWarning; в живых тестах это предупреждение игнорируется.
 * Локальные `AGENTS.md` и `RELIABILITY_AUDIT.md` исключены из Git и в этой ветке не обновлялись.
 
 ---

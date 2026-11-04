@@ -152,7 +152,11 @@ class Options(ApiSection):
             *,
             locale: Locale | str = Locale.RU,
     ) -> None:
-        """Показывает или скрывает опции: `{option_id: VisibilityStatus}` (`batch_update_options_visibility`)."""
+        """
+        Показывает или скрывает опции: `{option_id: VisibilityStatus}` (`batch_update_options_visibility`).
+
+        Обязательную опцию (в том числе любую radio_button) GGSel скрыть не даёт: `INVALID_OPERATION`.
+        """
         # Метод ggsel_py без схемы ответа (`@endpoint(None)`): успех приходит как UndetectedObject
         # или CompletedResponseObject, ошибки GGSel распознаёт call_ggsel_api
         await self._call(
