@@ -92,6 +92,21 @@ class OrderData(BaseSchema):
         return self.invoice_state == InvoiceState.REFUNDED
 
     @property
+    def review(self) -> FeedbackData | None:
+        """
+        Отзыв покупателя на этот заказ; ``None`` — отзыва нет или он удалён.
+
+        `order_info` присылает `feedback` и у заказа без отзыва (с пустыми полями),
+        поэтому отзыв считается оставленным, только если есть текст или тип.
+        """
+        feedback = self.feedback
+        if feedback is None or feedback.deleted:
+            return None
+        if not (feedback.feedback or "").strip() and feedback.feedback_type is None:
+            return None
+        return feedback
+
+    @property
     def unique_code(self) -> str | None:
         """
         Уникальный код заказа. `order_info` возвращает его в поле `name`:

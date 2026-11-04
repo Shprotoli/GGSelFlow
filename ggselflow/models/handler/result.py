@@ -18,9 +18,9 @@ from ggselflow.models.api import (
     OfferOptionsData,
     OrderData,
     ProductInfoData,
-    ReviewsSummaryData,
     UniqueCodeData,
 )
+from ggselflow.models.api.order import FeedbackData
 from ggselflow.models.handler.context_interaction import InteractionChat
 from ggselflow.models.handler.contexts import (
     CHAT_HISTORY_CONTEXT,
@@ -28,7 +28,6 @@ from ggselflow.models.handler.contexts import (
     OPTIONS_CONTEXT,
     ORDER_CONTEXT,
     PRODUCT_CONTEXT,
-    REVIEWS_CONTEXT,
     UNIQUE_CODE_CONTEXT,
 )
 
@@ -115,7 +114,11 @@ class HandlerResult(BaseSchema):
         Сбрасывает загруженные контексты (все — без аргументов): следующее обращение
         выполнит новый запрос. Запись общего кэша Bot по тому же ключу тоже удаляется.
         """
-        for name in _context_names(names) if names else ContextName:
+        names = _context_names(names) if names else list(ContextName)
+        if ContextName.REVIEW in names:
+            # Отзыв берётся из заказа: свежий отзыв требует нового `order_info`
+            names.append(ContextName.ORDER)
+        for name in names:
             self._contexts.pop(name, None)
             key = self._context_keys.pop(name, None)
             if self._context_cache is not None and key is not None:
@@ -170,9 +173,14 @@ class HandlerResult(BaseSchema):
         return await self._get_ctx(OPTIONS_CONTEXT, self.product_id)
 
     @property
-    async def reviews_ctx(self) -> ReviewsSummaryData:
-        """Сводка отзывов о товаре (`user_reviews`): число хороших и плохих, последние отзывы."""
-        return await self._get_ctx(REVIEWS_CONTEXT, self.product_id)
+    async def review_ctx(self) -> FeedbackData | None:
+        """
+        Отзыв покупателя на заказ этого события; ``None`` — отзыва нет (или он удалён).
+
+        Берётся из `order_ctx` (`order_info` заказа), поэтому отдельного запроса не делает.
+        Все отзывы о товаре — ``bot.ggsel.reviews``.
+        """
+        return (await self.order_ctx).review
 
     async def check_unique_code(self, code: str) -> UniqueCodeData:
         """

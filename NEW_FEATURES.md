@@ -51,13 +51,13 @@ bot = Bot(
 
 ## 2. Новые контексты результата события
 
-К прежним (`order_ctx`, `unique_code_ctx`, `product_ctx`, `chat_history_ctx`) добавлены три контекста. Они загружаются лениво при первом обращении и идут через общий кэш Bot.
+К прежним (`order_ctx`, `unique_code_ctx`, `product_ctx`, `chat_history_ctx`) добавлены три контекста. Они загружаются лениво при первом обращении и идут через общий кэш Bot. Каждый контекст относится только к самому событию: к его заказу и его товару. Списки «всего» (все отзывы товара, все заказы, все чаты) получаются через `bot.ggsel`, а не через контексты.
 
 | Контекст | Запрос | Модель | TTL |
 | --- | --- | --- | --- |
 | `offer_ctx` | `get_offer` (V2) | `OfferData`: статус, цена, остаток `in_stock`, настройки выдачи | 120 с |
 | `options_ctx` | `list_active_offer_options` (V2) | `OfferOptionsData`: опции и варианты, `find_variant(id)` | 300 с |
-| `reviews_ctx` | `user_reviews` (V1) | `ReviewsSummaryData`: число хороших и плохих, первая страница отзывов | 600 с |
+| `review_ctx` | из `order_ctx`, без отдельного запроса | `FeedbackData`: отзыв покупателя на этот заказ (`feedback`, `feedback_type`, `positive`, `comment`); `None` — отзыва нет | как у заказа, 120 с |
 
 ```python
 from ggselflow.enums import OfferStatus
@@ -73,11 +73,12 @@ async def on_order(result):
     for option in options.options:
         print(option.title_ru, [variant.title_ru for variant in option.variants])
 
-    reviews = await result.reviews_ctx
-    print(f"Отзывы: +{reviews.total_good} / -{reviews.total_bad}")
+    review = await result.review_ctx            # отзыв именно на этот заказ
+    if review is not None and not review.positive:
+        await result.answer("Жаль, что вам не понравилось. Напишите, что пошло не так, и мы поможем.")
 
     # Несколько контекстов параллельно
-    await result.prefetch("offer", "options", "reviews")
+    await result.prefetch("offer", "options", "review")
 ```
 
 Проверка произвольного уникального кода, например присланного покупателем в чат. Она не подменяет `unique_code_ctx` заказа:

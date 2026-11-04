@@ -1,5 +1,5 @@
 """
-Новые контексты результата события (offer_ctx, options_ctx, reviews_ctx), check_unique_code и result.offer.
+Новые контексты результата события (offer_ctx, options_ctx, review_ctx), check_unique_code и result.offer.
 """
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
@@ -24,7 +24,9 @@ def offer_api():
     api.api_v2.offers.batch_activate_offers.return_value = SuccessObject(success=True)
     api.api_v2.offers.batch_pause_offers.return_value = SuccessObject(success=True)
     api.api_v2.options.list_active_offer_options.return_value = NS(data=[{"id": 3, "variants": []}])
-    api.api_v1.reviews.user_reviews.return_value = NS(retval=0, totalGood=4, reviews=[])
+    api.api_v1.orders.order_info.return_value = NS(retval=0, content={
+        "content_id": 1, "feedback": {"feedback": "Всё отлично", "feedback_type": "positive"},
+    })
     api.api_v1.products.product_info.return_value = NS(retval=0, product={"id": 7, "name": "P", "price": 1})
     api.api_v1.orders.check_unique_code.return_value = NS(retval=0, content={"inv": 1})
     return api
@@ -40,25 +42,76 @@ def result_for(api, cache=None):
 async def test_new_contexts_use_product_id_and_shared_cache():
     """
     Что тестирует:
-        offer_ctx, options_ctx и reviews_ctx результата события.
+        offer_ctx, options_ctx и review_ctx результата события.
     Порядок действий:
-        Два результата одного товара читают три контекста; prefetch загружает их параллельно.
+        Два результата одного заказа читают три контекста; prefetch загружает их параллельно.
     Ожидаемый результат:
-        Запросы по product_id события, по одному на ключ благодаря общему кэшу.
+        Оффер и опции — по product_id события, отзыв — из order_info этого заказа;
+        по одному запросу на ключ благодаря общему кэшу, список отзывов товара не запрашивается.
     Что предотвращает:
         Лишние запросы V2 при нескольких событиях одного товара.
     """
     api = offer_api()
     cache = ContextCache()
     first, second = result_for(api, cache), result_for(api, cache)
-    await first.prefetch("offer", "options", "reviews")
+    await first.prefetch("offer", "options", "review")
     assert (await second.offer_ctx).price == 10
     assert (await second.options_ctx).options[0].id == 3
-    assert (await second.reviews_ctx).total_good == 4
+    review = await second.review_ctx
+    assert (review.feedback, review.positive) == ("Всё отлично", True)
     api.api_v2.offers.get_offer.assert_awaited_once_with(id=7)
     api.api_v2.options.list_active_offer_options.assert_awaited_once_with(offer_id=7)
-    api.api_v1.reviews.user_reviews.assert_awaited_once_with(product_id=7)
+    api.api_v1.orders.order_info.assert_awaited_once_with(invoice_id=1)
+    api.api_v1.reviews.user_reviews.assert_not_awaited()
     assert first.context_cache is cache
+
+
+@pytest.mark.parametrize("feedback", [
+    None,
+    {"feedback": "", "feedback_type": None},
+    {"feedback": "   "},
+    {"feedback": "Удалённый отзыв", "feedback_type": "negative", "deleted": True},
+])
+@async_test
+async def test_review_ctx_is_none_without_review_of_order(feedback):
+    """
+    Что тестирует:
+        review_ctx заказа без отзыва.
+    Порядок действий:
+        order_info возвращает заказ без feedback, с пустым feedback и с удалённым отзывом.
+    Ожидаемый результат:
+        review_ctx — None.
+    Что предотвращает:
+        Пустой объект отзыва у заказа, на который покупатель отзыв не оставлял.
+    """
+    api = offer_api()
+    api.api_v1.orders.order_info.return_value = NS(retval=0, content={"content_id": 1, "feedback": feedback})
+    assert await result_for(api).review_ctx is None
+
+
+@async_test
+async def test_review_ctx_follows_order_and_invalidate():
+    """
+    Что тестирует:
+        Отзыв заказа после invalidate("review").
+    Порядок действий:
+        Заказ без отзыва; покупатель оставляет отрицательный отзыв; invalidate("review").
+    Ожидаемый результат:
+        До сброса — None; после сброса заказ запрашивается заново и отзыв виден, только тип без текста.
+    Что предотвращает:
+        Устаревший отзыв из закэшированного заказа после явного сброса.
+    """
+    api = offer_api()
+    api.api_v1.orders.order_info.side_effect = [
+        NS(retval=0, content={"content_id": 1}),
+        NS(retval=0, content={"content_id": 1, "feedback": {"feedback_type": "negative"}}),
+    ]
+    result = result_for(api, ContextCache())
+    assert await result.review_ctx is None
+    result.invalidate("review")
+    review = await result.review_ctx
+    assert review.positive is False and review.feedback is None
+    assert api.api_v1.orders.order_info.await_count == 2
 
 
 @async_test

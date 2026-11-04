@@ -35,7 +35,10 @@ class ContextName(StrEnum):
     CHAT_HISTORY = "chat_history"
     OFFER = "offer"
     OPTIONS = "options"
-    REVIEWS = "reviews"
+    # Отзыв покупателя на заказ события: берётся из `order_ctx`, отдельного запроса нет
+    REVIEW = "review"
+    # Кэш `bot.ggsel.reviews.summary()`: отзывы товара в целом, не контекст результата
+    REVIEWS_SUMMARY = "reviews_summary"
     BALANCE = "balance"
 
 

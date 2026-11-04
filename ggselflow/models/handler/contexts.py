@@ -76,10 +76,11 @@ OPTIONS_CONTEXT = Context(
 )
 
 REVIEWS_CONTEXT = Context(
-    name=ContextName.REVIEWS,
+    name=ContextName.REVIEWS_SUMMARY,
     model=ReviewsSummaryData,
     operation=Operation.USER_REVIEWS,
-    # Первая страница отзывов со сводкой рейтинга товара
+    # Первая страница отзывов со сводкой рейтинга товара; только для `bot.ggsel.reviews.summary()`:
+    # это все отзывы товара, а не отзыв на заказ события, поэтому контекстом результата не является
     request=lambda api, product_id: api.api_v1.reviews.user_reviews(product_id=product_id),
     extract=lambda response: response_data(response),
     ttl=600,
