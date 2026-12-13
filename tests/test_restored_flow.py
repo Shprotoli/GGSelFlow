@@ -277,7 +277,7 @@ async def test_original_context_response_adaptation(api, monkeypatch, wrap):
 
 
 @async_test
-async def test_unique_code_uses_original_api_without_added_validation(api, monkeypatch):
+async def test_unique_code_uses_original_api_for_same_order(api, monkeypatch):
     """
     Что тестирует:
         Исходную цепочку загрузки заказа и уникального кода.
@@ -291,9 +291,9 @@ async def test_unique_code_uses_original_api_without_added_validation(api, monke
     monkeypatch.setattr(gg_globals, "ggsel_api", api)
     result = MessageHandlerResult(chat=chat(), result_api=message())
     api.api_v1.orders.order_info.return_value = NS(content={"item_id": 7, "content_id": 8, "name": "old-code"})
-    api.api_v1.orders.check_unique_code.return_value = NS(inv=9, name_invoice="old-code")
+    api.api_v1.orders.check_unique_code.return_value = NS(inv=result.chat_id, name_invoice="old-code")
     code = await result.unique_code_ctx
-    assert code.inv == 9
+    assert code.inv == result.chat_id
     assert await result.unique_code_ctx is code
     assert await result.message_ctx is result.result_api
     api.api_v1.orders.check_unique_code.assert_awaited_once_with(unique_code="old-code")

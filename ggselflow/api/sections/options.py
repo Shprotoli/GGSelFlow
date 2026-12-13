@@ -1,16 +1,15 @@
 """Раздел ``bot.ggsel.options(offer_id)``: опции и варианты оффера Seller API V2."""
 from __future__ import annotations
 
-from asyncio import sleep
+from asyncio import sleep, timeout as time_limit
 from collections.abc import Mapping
 from json import dumps, loads
-from time import monotonic
 from typing import Any
 
 from ggsel_py.tools import handlers as ggsel_handlers
 
 from ggselflow.api.contexts import ContextName, response_data
-from ggselflow.api.sections.base import ApiSection, ensure_success, parse_list, require_ids
+from ggselflow.api.sections.base import ApiSection, ensure_success, parse_list, require_ids, validate_archive_timeout
 from ggselflow.api.sections.jobs import Jobs
 from ggselflow.enums import Locale, Operation, VisibilityStatus
 from ggselflow.exceptions import ErrorCode, ExternalServiceException, ResponseValidationException, ValidationException
@@ -117,34 +116,41 @@ class Options(ApiSection):
         в списке активных (не дольше `timeout` секунд).
         """
         ids = require_ids(option_ids, ErrorCode.INVALID_OPTION_PAYLOAD, "опции")
+        if wait:
+            validate_archive_timeout(timeout)
         await self._archive_options(ids, delete_all=False, locale=locale)
         if wait:
             await self._wait_options_gone(set(ids), timeout)
 
     async def archive_all(self, *, wait: bool = True, timeout: float = 60, locale: Locale | str = Locale.RU) -> None:
         """Убирает все опции оффера; с `wait=True` ждёт, пока список активных опций не опустеет."""
+        if wait:
+            validate_archive_timeout(timeout)
         await self._archive_options(None, delete_all=True, locale=locale)
         if wait:
             await self._wait_options_gone(None, timeout)
 
     async def _wait_options_gone(self, ids: set[int] | None, timeout: float) -> None:
         """Ждёт, пока опций `ids` (``None`` — всех) не будет среди активных; пауза растёт вдвое до 2 с."""
-        deadline = monotonic() + timeout
         delay = 0.25
-        while True:
+        left = None
+        try:
+            async with time_limit(timeout):
+                while True:
+                    self._forget()
+                    options = (await self.list()).options
+                    left = len(options) if ids is None else sum(option.id in ids for option in options)
+                    if not left:
+                        return
+                    await sleep(delay)
+                    delay = min(delay * 2, 2.0)
+        except TimeoutError as error:
             self._forget()
-            left = [option for option in (await self.list()).options if ids is None or option.id in ids]
-            if not left:
-                return
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise ExternalServiceException(
-                    "GGSel не убрал опции за отведённое время.",
-                    code=ErrorCode.ASYNC_JOB_TIMEOUT,
-                    context={"operation": Operation.ARCHIVE_OPTIONS, "left": len(left), "timeout": timeout},
-                )
-            await sleep(min(delay, remaining))
-            delay = min(delay * 2, 2.0)
+            raise ExternalServiceException(
+                "GGSel не убрал опции за отведённое время.",
+                code=ErrorCode.ASYNC_JOB_TIMEOUT,
+                context={"operation": Operation.ARCHIVE_OPTIONS, "left": left, "timeout": timeout},
+            ) from error
 
     async def set_visibility(
             self,
@@ -255,6 +261,8 @@ class Options(ApiSection):
             timeout: float,
             locale,
     ) -> AsyncJobData | str:
+        if wait:
+            validate_archive_timeout(timeout)
         response = await self._fetch(
             Operation.ARCHIVE_VARIANTS,
             self.v2.options.archive_option_variants_asynchronously(

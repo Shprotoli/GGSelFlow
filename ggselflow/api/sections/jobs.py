@@ -1,6 +1,6 @@
 """Раздел ``bot.ggsel.jobs``: фоновые задачи GGSel (`async_job_results`)."""
-from asyncio import sleep
-from time import monotonic
+from asyncio import sleep, timeout as time_limit
+from math import isfinite
 
 from ggsel_py.schemas.general_objects import UndetectedObject
 
@@ -45,30 +45,36 @@ class Jobs(ApiSection):
         :raises ExternalServiceException: задача завершилась ошибкой (`ASYNC_JOB_FAILED`)
             либо не завершилась за `timeout` секунд (`ASYNC_JOB_TIMEOUT`).
         """
-        if timeout <= 0 or interval <= 0 or max_interval < interval:
+        if any(
+            isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or value <= 0
+            for value in (timeout, interval, max_interval)
+        ) or max_interval < interval:
             raise ValidationException(
                 "timeout и interval должны быть положительными, max_interval — не меньше interval.",
                 code=ErrorCode.INVALID_REQUEST_PARAMETER,
                 context={"parameter": "timeout"},
             )
-        deadline = monotonic() + timeout
+
         delay = interval
-        while True:
-            job = await self.get(job_id)
-            if job.status in FINISHED_STATUSES:
-                if job.status != AsyncJobStatus.COMPLETED:
-                    raise ExternalServiceException(
-                        "Фоновая задача GGSel не выполнена.",
-                        code=ErrorCode.ASYNC_JOB_FAILED,
-                        context={"job_id": job_id, "status": str(job.status)},
-                    )
-                return job
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise ExternalServiceException(
-                    "Фоновая задача GGSel не завершилась за отведённое время.",
-                    code=ErrorCode.ASYNC_JOB_TIMEOUT,
-                    context={"job_id": job_id, "status": str(job.status), "timeout": timeout},
-                )
-            await sleep(min(delay, remaining))
-            delay = min(delay * 2, max_interval)
+        status = None
+        try:
+            async with time_limit(timeout):
+                while True:
+                    job = await self.get(job_id)
+                    status = job.status
+                    if status in FINISHED_STATUSES:
+                        if status != AsyncJobStatus.COMPLETED:
+                            raise ExternalServiceException(
+                                "Фоновая задача GGSel не выполнена.",
+                                code=ErrorCode.ASYNC_JOB_FAILED,
+                                context={"job_id": job_id, "status": str(status)},
+                            )
+                        return job
+                    await sleep(delay)
+                    delay = min(delay * 2, max_interval)
+        except TimeoutError as error:
+            raise ExternalServiceException(
+                "Фоновая задача GGSel не завершилась за отведённое время.",
+                code=ErrorCode.ASYNC_JOB_TIMEOUT,
+                context={"job_id": job_id, "status": status, "timeout": timeout},
+            ) from error

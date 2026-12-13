@@ -1,13 +1,13 @@
 from abc import abstractmethod
 from asyncio import Lock, gather
 from collections.abc import Generator, Hashable
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any
 
 from ggsel_py import GgselApiMaster
 from pydantic import PrivateAttr
 
 from ggselflow.api.contexts import Context, ContextCache, ContextName
-from ggselflow.exceptions import ErrorCode, InvalidStateException, ValidationException
+from ggselflow.exceptions import ErrorCode, InvalidStateException, ResponseValidationException, ValidationException
 from ggselflow.models.base import BaseSchema
 from ggselflow.models.api import (
     ChatData,
@@ -54,7 +54,7 @@ def _order_option_id(value: Any) -> int | None:
         return None
     if isinstance(value, int):
         return value
-    if isinstance(value, str) and value.strip().isdigit():
+    if isinstance(value, str) and value.strip().isdecimal():
         return int(value)
     return None
 
@@ -69,7 +69,9 @@ def selected_options(order: OrderData, offer_options: OfferOptionsData) -> Offer
     """
     by_id = {option.id: option for option in offer_options.options}
     selected: dict[int, OptionData] = {}
-    values: dict[int, list[str]] = {}
+    values: dict[int, dict[str, None]] = {}
+    variants: dict[int, dict[int, OptionVariantData]] = {}
+    chosen_variants: set[tuple[int, int]] = set()
     for entry in order.options:
         option_id = _order_option_id(entry.get("id"))
         if option_id is None:
@@ -87,16 +89,18 @@ def selected_options(order: OrderData, offer_options: OfferOptionsData) -> Offer
             else:
                 option = source.model_copy(update={"variants": []})
             selected[option_id] = option
-        chosen = values.setdefault(option_id, [])
-        if value is not None and value not in chosen:
-            # Несколько значений одной опции (например, флажки): значения через запятую, без повторов
-            chosen.append(value)
-        option.value = ", ".join(chosen) or None
+            variants[option_id] = {item.id: item for item in source.variants} if source else {}
+            values[option_id] = {}
 
-        if variant_id and all(variant.id != variant_id for variant in option.variants):
-            source = by_id.get(option_id)
-            variant = next((item for item in source.variants if item.id == variant_id), None) if source else None
+        if value is not None:
+            values[option_id][value] = None
+        if variant_id and (option_id, variant_id) not in chosen_variants:
+            chosen_variants.add((option_id, variant_id))
+            variant = variants[option_id].get(variant_id)
             option.variants.append(variant or OptionVariantData(id=variant_id, title_ru=value))
+
+    for option_id, option in selected.items():
+        option.value = ", ".join(values[option_id]) or None
     return OfferOptionsData(options=list(selected.values()))
 
 
@@ -129,7 +133,7 @@ class HandlerResult(BaseSchema):
     событие получает только загруженную после своего обнаружения: история более позднего
     сообщения содержит это сообщение.
     """
-    result_api: TypedDict
+    result_api: Any
 
     _contexts: dict[ContextName, Any] = PrivateAttr(default_factory=dict)
     _context_keys: dict[ContextName, Hashable] = PrivateAttr(default_factory=dict)
@@ -170,16 +174,27 @@ class HandlerResult(BaseSchema):
 
         lock = self._context_locks.setdefault(context.name, Lock())
         async with lock:
-            if context.name not in self._contexts:
-                if self._context_cache is not None:
-                    value = await self._context_cache.get(context, self.api, key, not_before=self._detected_at)
-                else:
-                    value = await context.fetch(self.api, key)
-                value.bind_api(self.api)
+            if context.name in self._contexts:
+                return self._contexts[context.name]
+            if self._context_locks.get(context.name) is not lock:
+                return await self._get_ctx(context, key)
+            self._context_keys[context.name] = key
+            if self._context_cache is not None:
+                value = await self._context_cache.get(context, self.api, key, not_before=self._detected_at)
+            else:
+                value = await context.fetch(self.api, key)
+            if context.name == ContextName.UNIQUE_CODE and value.inv != self.chat_id:
+                if self._context_locks.get(context.name) is lock:
+                    self.invalidate(ContextName.UNIQUE_CODE)
+                raise ResponseValidationException(
+                    "Код относится к другому заказу.",
+                    code=ErrorCode.INVALID_UNIQUE_CODE,
+                )
+            value.bind_api(self.api)
+            # invalidate мог отвязать запрос во время ожидания. Его результат нужен только старым читателям.
+            if self._context_locks.get(context.name) is lock:
                 self._contexts[context.name] = value
-                self._context_keys[context.name] = key
-
-        return self._contexts[context.name]
+            return value
 
     def invalidate(self, *names: ContextName | str) -> None:
         """
@@ -190,8 +205,11 @@ class HandlerResult(BaseSchema):
         if ContextName.REVIEW in names:
             # Отзыв берётся из заказа: свежий отзыв требует нового `order_info`
             names.append(ContextName.ORDER)
+        if ContextName.ORDER in names and ContextName.UNIQUE_CODE not in names:
+            names.append(ContextName.UNIQUE_CODE)
         for name in names:
             self._contexts.pop(name, None)
+            self._context_locks.pop(name, None)
             key = self._context_keys.pop(name, None)
             if self._context_cache is not None and key is not None:
                 self._context_cache.invalidate(name, key)
@@ -222,7 +240,9 @@ class HandlerResult(BaseSchema):
                 code=ErrorCode.MISSING_UNIQUE_CODE,
             )
 
-        return await self._get_ctx(UNIQUE_CODE_CONTEXT, unique_code)
+        from ggselflow.api.sections.orders import normalize_unique_code
+
+        return await self._get_ctx(UNIQUE_CODE_CONTEXT, normalize_unique_code(unique_code))
 
     @property
     async def product_ctx(self) -> ProductInfoData:

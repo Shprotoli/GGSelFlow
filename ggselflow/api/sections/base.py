@@ -1,11 +1,11 @@
 """
 Общая основа разделов ``bot.ggsel``: вызов метода ggsel_py, проверка ответа и разбор в модели.
 
-Ручные вызовы не участвуют в опросе событий, поэтому список разбирается строго:
-повреждённый элемент — :py:class:`ResponseValidationException`, а не молчаливый пропуск
-(пропуск с предупреждением остаётся только в ``Handler._parse_snapshot``).
+Списки проверяются строго. Для чатов и последних продаж skip_invalid разрешает пропуск
+повреждённых элементов с предупреждением.
 """
 from collections.abc import Awaitable, Hashable
+from math import isfinite
 from typing import Any, TypeVar
 
 from ggsel_py.schemas.general_objects import UndetectedObject
@@ -60,10 +60,12 @@ def parse_list(operation: Operation, model: type[M], items: Any, *, skip_invalid
             parsed.append(model.model_validate(response_data(item)))
         except ValidationError as error:
             if skip_invalid is not None:
+                item_id = field(item, skip_invalid)
+                item_id = item_id if isinstance(item_id, int) else None
                 fields = sorted({".".join(map(str, issue["loc"])) for issue in error.errors()})
                 logger.warning(
                     f"[{ErrorCode.INVALID_LIST_ITEM}] {operation}: элемент списка пропущен "
-                    f"[{skip_invalid}: {field(item, skip_invalid)} | неверные поля: {', '.join(fields)}]"
+                    f"[{skip_invalid}: {item_id} | неверные поля: {', '.join(fields)}]"
                 )
                 continue
             raise ResponseValidationException(
@@ -106,6 +108,12 @@ def ensure_success(operation: Operation, response: Any) -> Any:
             context={"operation": operation},
         )
     return response
+
+
+def validate_archive_timeout(timeout: float) -> None:
+    """Проверяет срок ожидания до отправки команды архивации."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not isfinite(timeout) or timeout <= 0:
+        raise ValidationException("Неверный срок ожидания архивации.", code=ErrorCode.INVALID_REQUEST_PARAMETER)
 
 
 def require_ids(ids: tuple[int, ...], code: ErrorCode, subject: str) -> list[int]:

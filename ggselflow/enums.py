@@ -74,6 +74,7 @@ class Operation(StrEnum):
     ASYNC_JOB_RESULT = "get_async_job_result"
 
     # Внутренние этапы обработки событий
+    HTTP_REQUEST = "http_request"
     EVENT_UPDATE = "event_update"
     EVENT_DISPATCH = "event_dispatch"
     RESULT_QUEUE = "result_queue"

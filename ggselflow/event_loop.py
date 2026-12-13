@@ -1,7 +1,8 @@
-from asyncio import CancelledError, create_task, Queue, sleep, Task, gather
+from asyncio import CancelledError, Future, Queue, Task, create_task, gather, get_running_loop, sleep
 from typing import Callable
 
 from ggselflow.enums import Operation
+from ggselflow.exceptions import ProjectException
 from ggselflow.settings import RESULT_QUEUE_SIZE, validate_delay
 from ggselflow.api.calls import log_project_error
 from ggselflow.handlers.handler import Handler
@@ -16,155 +17,99 @@ class EventLoop:
             delay: float,
             events_subscribed: dict[str, Handler],
     ):
-        """
-        Инициализирует цикл обработки событий.
-
-        :class:`EventLoop` является центральным механизмом запуска обработчиков
-        событий. Он отвечает за регулярную проверку зарегистрированных событий
-        и асинхронный запуск соответствующих обработчиков,
-        унаследованных от :class:`Handler`.
-
-        Цикл работает в фоновом режиме и периодически проверяет наличие задач,
-        связанных с подписанными событиями. Обрабатываются только события,
-        на которые были зарегистрированы обработчики, что позволяет избежать
-        выполнения лишней логики для неиспользуемых событий.
-
-        :param delay:
-            Интервал ожидания между итерациями цикла событий в секундах.
-            Определяет, как часто :class:`EventLoop` будет проверять очередь
-            задач и состояние зарегистрированных событий.
-
-        :param events_subscribed:
-            Словарь зарегистрированных обработчиков событий.
-            Ключом является идентификатор события, а значением —
-            объект обработчика, реализующий логику обработки данного события.
-
-            Пример::
-
-                {
-                    "chats": ChatHandler(),
-                }
-
-            Обработчики добавляются через механизм подписки,
-            например, с использованием декоратора ``@bot.subscribe``.
-
-
-        :ivar _delay:
-            Задержка между итерациями цикла событий.
-
-        :ivar _task_queue:
-            Зарегистрированные обработчики событий,
-            доступные для выполнения.
-
-        :ivar _result_task_queue:
-            Очередь результатов выполнения задач.
-            Используется для передачи результатов работы обработчиков
-            в последующие этапы обработки.
-        """
+        """Опрос зарегистрированных обработчиков и передача результатов через ограниченную очередь."""
         validate_delay(delay)
         self._delay = delay
         self._result_task_queue = Queue(maxsize=RESULT_QUEUE_SIZE)
-        self._task_queue = events_subscribed
+        self._handlers = events_subscribed
         # Сильные ссылки на задачи передачи результата в очередь: event loop хранит только слабые,
         # и ожидающая места в очереди задача могла быть собрана сборщиком мусора вместе с результатом
         self._background_tasks: set[Task] = set()
 
-    async def listen(self):
+        self._polled: set[Handler] = set()
+        self._failure: Future[None] | None = None
+
+    def _fail(self, error: ProjectException) -> None:
+        """Доставляет циклу только первое исключение текущего запуска."""
+        if self._failure is not None and not self._failure.done():
+            self._failure.set_exception(error)
+
+    async def listen(self, *, raise_on_error: bool = False) -> None:
+        self._failure = get_running_loop().create_future() if raise_on_error else None
         worker_task = create_task(self.worker())
         producer_task = create_task(self.producer())
 
+        tasks: list[Future] = [worker_task, producer_task]
+        if self._failure is not None:
+            tasks.append(self._failure)
         try:
-            await gather(
-                worker_task,
-                producer_task,
-            )
+            await gather(*tasks)
         finally:
-            for task in (worker_task, producer_task):
+            self._failure = None
+            for task in tasks:
                 if not task.done():
                     task.cancel()
-            await gather(worker_task, producer_task, return_exceptions=True)
+            await gather(*tasks, return_exceptions=True)
+            await self._stop_polling()
+
+    async def _stop_polling(self) -> None:
+        """Снимает незавершённые опросы, освобождает очередь и восстанавливает реестр подписок."""
+        # Пользовательские callback уже могли выполнить запись. Ими управляет приложение.
+        polling = [handler._poll_task for handler in self._polled if handler._poll_task is not None]
+        for task in polling:
+            task.cancel()
+        await gather(*polling, return_exceptions=True)
+        # Done-callback завершившегося update мог поставить результат в очередь после остановки worker.
+        transfers = list(self._background_tasks)
+        for task in transfers:
+            task.cancel()
+        await gather(*transfers, return_exceptions=True)
+        while not self._result_task_queue.empty():
+            self._result_task_queue.get_nowait()
+            self._result_task_queue.task_done()
+        for handler in self._polled:
+            handler._on_error = None
+            handler.release(self._handlers)
+        self._polled.clear()
 
     async def worker(self):
-        """
-        Обрабатывает результаты задач, подготовленных методом :py:meth:`Handler._update`.
-
-        Метод получает завершенные задачи из очереди результатов и передает
-        полученные данные соответствующему обработчику через функцию,
-        сохраненную вместе с задачей.
-
-        Вызов обработчика выполняется через `dispatch_func` (которая является :py:meth:`Handler.dispatch`),
-        куда передается результат выполнения задачи (который лежит в `task.result()`)
-        и глобальная очередь задач `task_queue_` (она же :py:meth:`EventLoop._task_queue`)
-
-
-        Например, для :py:class:`ChatHandler` результатом задачи (который лежит в `task.result()`) может быть ответ
-        API GGSel с информацией о чатах с непрочитанными сообщениями. Этот результат
-        передается в обработчик, который выполняет дальнейшую обработку событий.
-        """
+        """Передаёт результат в dispatch и возвращает обработчик в реестр при ошибке."""
         while True:
-            task, dispatch_func, task_queue_ = await self._result_task_queue.get()
+            task, dispatch_func, handlers = await self._result_task_queue.get()
 
             try:
                 result = task.result()
             except CancelledError:
                 logger.warning("Запрос обработчика был отменён.")
-                self._restore_handler(dispatch_func, task_queue_)
+                self._restore_handler(dispatch_func, handlers)
             except Exception as error:
-                log_project_error(
+                failure = log_project_error(
                     logger,
                     "Не удалось получить событие",
                     error,
                     operation=Operation.EVENT_UPDATE,
                 )
-                self._restore_handler(dispatch_func, task_queue_)
+                self._fail(failure)
+                self._restore_handler(dispatch_func, handlers)
             else:
                 try:
-                    dispatch_func(result, task_queue_)
+                    dispatch_func(result, handlers)
                 except Exception as error:
-                    log_project_error(
+                    failure = log_project_error(
                         logger,
                         "Не удалось запустить обработку события",
                         error,
                         operation=Operation.EVENT_DISPATCH,
                     )
-                    self._restore_handler(dispatch_func, task_queue_)
+                    self._fail(failure)
+                    self._restore_handler(dispatch_func, handlers)
             finally:
                 self._result_task_queue.task_done()
 
     async def producer(self):
-        """
-        Запускает цикл обновления зарегистрированных обработчиков событий.
-
-        Метод является производителем задач (:term:`producer`) в архитектуре :class:`EventLoop`.
-        Он выполняется в бесконечном цикле и периодически проверяет список зарегистрированных обработчиков.
-
-        Для каждого найденного обработчика метод выполняет регистрацию обновления:
-        удаляет обработчик из текущей очереди задач и вызывает его метод
-        :py:meth:`Handler.update`, передавая callback-функцию :py:meth:`EventLoop._done_callback`
-
-        После завершения работы обработчика результат выполнения задачи будет автоматически передан
-        в очередь результатов :py:attr:`EventLoop._result_task_queue` через callback-механизмы.
-
-        Такой подход позволяет разделить процесс получения событий и их обработку:
-        - :py:meth:`producer` отвечает за запуск и обновление обработчиков;
-        - :py:class:`Handler` отвечает за получение данных;
-        - :py:meth:`worker` отвечает за обработку результатов выполнения.
-
-        Цикл выполняется с задержкой, указанной при создании объекта :py:class:`EventLoop`.
-
-
-        :ivar _task_queue:
-            Словарь зарегистрированных обработчиков событий.
-            Каждый обработчик извлекается из очереди и запускается только один раз за цикл
-
-        :ivar _done_callback:
-            Callback-функция, используемая обработчиками для передачи результатов
-            выполнения обратно в :class:`EventLoop`.
-        """
+        """Временно удаляет свободные обработчики из реестра и запускает их update."""
         while True:
-            for handler_title, handler in list(self._task_queue.items()):
-                handler: Handler
-
+            for handler_title, handler in list(self._handlers.items()):
                 if handler.is_running:
                     # Подписка добавлена во время итерации: обработчик вернётся в реестр после неё
                     continue
@@ -172,7 +117,9 @@ class EventLoop:
                 logger.debug(
                     f"Обработка события `{handler_title}` <class: {handler.__class__.__name__} | call func: update>")
 
-                self._task_queue.pop(handler_title)
+                self._handlers.pop(handler_title)
+                self._polled.add(handler)
+                handler._on_error = self._fail if self._failure is not None else None
                 handler.update(self._done_callback)
 
             await sleep(self._delay)
@@ -182,13 +129,7 @@ class EventLoop:
             task: Task,
             dispatch_func: Callable,
     ):
-        """
-        Функция callback-адаптер, для вызова асинхронной функции :py:meth:`EventLoop._put_result`,
-        котора сохранит результат работы
-
-        :param task: Task, созданный в :py:meth:`Handler.update`
-        :param dispatch_func: Функция :py:meth:`Handler.dispatch` у класса, наследующегося от :py:class:`Handler`
-        """
+        """Удерживает задачу передачи результата до появления места в очереди."""
         put_task = create_task(self._put_result(task, dispatch_func))
         self._background_tasks.add(put_task)
         put_task.add_done_callback(self._background_tasks.discard)
@@ -199,18 +140,9 @@ class EventLoop:
             task: Task,
             dispatch_func: Callable,
     ):
-        """
-        Данный метод дожидается добавления выполненной задачи (переменная `task`) из метода :py:meth:`Handler.update`
-        в :py:attr:`EventLoop._result_task_queue`.
-
-        Этот метод сделан потому что :py:attr:`EventLoop._result_task_queue` может быть переполнено
-        и требуется `await` для ожидание, когда он станет свободным
-
-        :param task: Task, созданный в :py:meth:`Handler.update`
-        :param dispatch_func: Функция :py:meth:`Handler.dispatch` у класса, наследующегося от :py:class:`Handler`
-        """
+        """Ждёт места в очереди и передаёт задачу, dispatch и общий реестр."""
         await self._result_task_queue.put(
-            (task, dispatch_func, self._task_queue)
+            (task, dispatch_func, self._handlers)
         )
 
     @staticmethod
@@ -219,8 +151,7 @@ class EventLoop:
         if isinstance(handler, Handler):
             handler.release(task_queue_)
 
-    @staticmethod
-    def _log_background_task_error(task: Task) -> None:
+    def _log_background_task_error(self, task: Task) -> None:
         if task.cancelled():
             return
         try:
@@ -228,9 +159,10 @@ class EventLoop:
         except CancelledError:
             return
         if error is not None:
-            log_project_error(
+            failure = log_project_error(
                 logger,
                 "Не удалось передать результат в очередь",
                 error,
                 operation=Operation.RESULT_QUEUE,
             )
+            self._fail(failure)

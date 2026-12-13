@@ -7,7 +7,7 @@
 их разобрать. Сами контексты объявлены рядом с моделями в ``ggselflow/models/handler/contexts.py``.
 """
 from asyncio import Task, create_task, current_task, shield
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass, is_dataclass
 from enum import StrEnum
@@ -18,6 +18,7 @@ from ggsel_py import GgselApiMaster
 
 from ggselflow.api.calls import call_ggsel_api, require_api, to_project_exception
 from ggselflow.enums import Operation
+from ggselflow.exceptions import ErrorCode, ResponseValidationException
 
 M = TypeVar("M")
 
@@ -49,7 +50,9 @@ def response_data(response: Any, attribute: str | None = None) -> Any:
     :param attribute: Поле ответа с полезными данными (``content``, ``product``); ``None`` — весь ответ.
     """
     # Ответ без поля `attribute` (например, уже распакованный словарь) разбирается целиком
-    data = getattr(response, attribute, response) if attribute else response
+    data = response
+    if attribute:
+        data = response.get(attribute, response) if isinstance(response, dict) else getattr(response, attribute, response)
     if not isinstance(data, dict) and (is_dataclass(data) or hasattr(data, "__dict__")):
         return vars(data)
     return data
@@ -84,11 +87,25 @@ class Context(Generic[M]):
     async def fetch(self, api: GgselApiMaster | None, key: Hashable) -> M:
         """Выполняет запрос и разбирает ответ; сетевые ошибки и ошибки формата — :py:class:`ProjectException`."""
         api = require_api(api)
-        response = await call_ggsel_api(self.operation, self.request(api, key), api=api)
+        from ggselflow.api.sections.base import checked_payload
+
         try:
-            return self.model.model_validate(self.extract(response))
+            response = await call_ggsel_api(self.operation, self.request(api, key), api=api)
+            checked_payload(self.operation, response)
+            value = self.model.model_validate(self.extract(response))
         except Exception as error:
-            raise to_project_exception(error, operation=self.operation) from error
+            project_error = to_project_exception(error, operation=self.operation)
+            if project_error is error:
+                raise
+            raise project_error from error
+        if self.name == ContextName.UNIQUE_CODE and (
+            value.inv is None or value.inv <= 0 or value.retval not in (0, None)
+        ):
+            raise ResponseValidationException(
+                "Проверка кода не подтвердила заказ.",
+                code=ErrorCode.INVALID_UNIQUE_CODE,
+            )
+        return value
 
 
 @dataclass
@@ -165,7 +182,7 @@ class ContextCache:
         """
         self._max_size = max_size
         self._clock = clock
-        self._segments: dict[ContextName, _Segment] = {}
+        self._segments: dict[ContextName, _Segment] = defaultdict(_Segment)
         # Ключ -> (начало загрузки, задача запроса)
         self._pending: dict[tuple[ContextName, Hashable], tuple[float, Task]] = {}
 
@@ -218,6 +235,10 @@ class ContextCache:
         Идущие запросы по этим ключам отвязываются: следующее обращение выполнит новый запрос,
         а результат отвязанного получат только те, кто уже его ждал; в кэш он не записывается.
         """
+        if name is not None and key is not None:
+            self._segment(name).remove(key)
+            self._pending.pop((name, key), None)
+            return
         for segment_name, segment in self._segments.items():
             if name is None or segment_name == name:
                 for entry_key in list(segment.lru):
@@ -228,7 +249,7 @@ class ContextCache:
                 del self._pending[cache_key]
 
     def _segment(self, name: ContextName) -> _Segment:
-        return self._segments.setdefault(name, _Segment())
+        return self._segments[name]
 
     def _is_current(self, cache_key: tuple[ContextName, Hashable], task: Task | None) -> bool:
         pending = self._pending.get(cache_key)

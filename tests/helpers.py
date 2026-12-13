@@ -19,7 +19,7 @@ def api_mock():
         api_v1=SimpleNamespace(
             chats=SimpleNamespace(
                 list_chats=AsyncMock(), list_messages=AsyncMock(),
-                create_message_without_file=AsyncMock(),
+                create_message_without_file=AsyncMock(return_value=SimpleNamespace(status_code=200)),
             ),
             orders=SimpleNamespace(
                 last_sales=AsyncMock(), order_info=AsyncMock(), check_unique_code=AsyncMock(),

@@ -20,6 +20,7 @@ class SeenEvents:
     def __init__(self):
         self._state = {}
         self._state_backup = {}
+        self._dirty = False
 
     def get(self, key: Hashable, default: Any = None) -> Any:
         return self._state.get(key, default)
@@ -34,7 +35,7 @@ class SeenEvents:
 
     def value_equals(self, key: Hashable, value: Any) -> bool:
         """
-        Данный метод сравнивает переданное значение и значение, которое находится в :py:attr:`Handler._state`
+        Данный метод сравнивает переданное значение и значение, которое находится в :py:attr:`SeenEvents._state`
 
         :param key: Ключ для получения текущего значения в `state`
         :param value: Значение, с которым хотим сравнить
@@ -45,9 +46,10 @@ class SeenEvents:
         """
         Сравнивает текущее состояние с резервной копией :py:attr:`_state_backup`.
         """
-        return self._state == self._state_backup
+        return not self._dirty or self._state == self._state_backup
 
     def delete(self, key: Hashable):
+        self._dirty = True
         self._state.pop(key, None)
 
     def delete_keys(self, keys: Collection[Hashable]):
@@ -61,13 +63,13 @@ class SeenEvents:
     def rollback_key(self, key: Hashable, snapshot: dict):
         """Возвращает значение ключа из `snapshot`; если ключа там не было, удаляет его."""
         if key in snapshot:
-            self._state[key] = snapshot[key]
+            self._add(key, snapshot[key])
         else:
             self.delete(key)
 
     def recover(self):
         """
-        Восстанавливает состояние атрибута :py:attr:`Handler._state`, существовавшее
+        Восстанавливает состояние атрибута :py:attr:`SeenEvents._state`, существовавшее
         до последнего вызова :py:meth:`Handler._dispatch`.
 
 
@@ -87,19 +89,22 @@ class SeenEvents:
 
         Для каждого измененного ключа восстанавливается его предыдущее значение.
         Если ключ отсутствовал до вызова :py:meth:`Handler._dispatch`, он удаляется
-        из :py:attr:`Handler._state`.
+        из :py:attr:`SeenEvents._state`.
         """
         self._state = self._state_backup.copy()
-        logger.debug(f"Кэш восстановлен из резервной копии [ключей: {len(self._state)}]")
+        self._dirty = False
+        logger.debug(f"Отметки восстановлены из резервной копии [ключей: {len(self._state)}]")
 
     def backup_state(self):
         """
         Сохраняет текущее состояние как точку восстановления для :py:meth:`recover`.
         """
         self._state_backup = self._state.copy()
+        self._dirty = False
         logger.debug(f"Резервная копия отметок обновлена [ключей: {len(self._state_backup)}]")
 
     def _add(self, key: Hashable, value: Any):
+        self._dirty = True
         self._state[key] = value
 
 
@@ -112,13 +117,13 @@ class SeenChats(SeenEvents):
 
     def sync_state(self, last_events_keys: set[int]):
         """
-        Удаляет из :py:attr:`Handler._state` ключи, которые больше не являются
+        Удаляет из :py:attr:`SeenEvents._state` ключи, которые больше не являются
         актуальными и не должны храниться в отметках.
 
         :param last_events_keys: Последние актуальные ключи событий.
 
 
-        Например, если :py:attr:`Handler._state` содержит::
+        Например, если :py:attr:`SeenEvents._state` содержит::
 
             {
                 101: obj,
@@ -134,7 +139,7 @@ class SeenChats(SeenEvents):
                 103,
             }
 
-        то после выполнения метода :py:attr:`Handler._state` будет содержать::
+        то после выполнения метода :py:attr:`SeenEvents._state` будет содержать::
 
             {
                 101: obj,
@@ -143,7 +148,7 @@ class SeenChats(SeenEvents):
 
 
         Аргумент `last_events_keys` представляет последнее актуальное состояние,
-        а :py:attr:`Handler._state` содержит состояние отметок.
+        а :py:attr:`SeenEvents._state` содержит состояние отметок.
         Поэтому ключи, отсутствующие в `last_events_keys`, считаются устаревшими и удаляются.
         """
         legacy_state_keys = set(self._state.keys()) - last_events_keys

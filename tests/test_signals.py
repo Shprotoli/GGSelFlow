@@ -224,7 +224,7 @@ async def test_signal_result_contexts_and_answer():
     results = []
     signal.connect()(AsyncMock(side_effect=results.append))
     await signal.emit(invoice_id=9, amount=10.0, wait=True)
-
+    api.api_v1.chats.create_message_without_file.return_value.status_code = 200
     result = results[0]
     assert result.signal == "vip" and result.chat_id == 9
     await result.answer("Спасибо")

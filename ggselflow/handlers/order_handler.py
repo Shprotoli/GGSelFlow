@@ -2,6 +2,7 @@ from ggsel_py.tools.handlers import ApiResult
 
 from ggselflow.enums import EventType, Operation
 from ggselflow.exceptions import ErrorCode
+from ggselflow.settings import LAST_SALES_TOP
 from ggselflow.typing import EmptyList, InvoiceItem
 from ggselflow.logger.loggers import GLogger, TimeLogger
 from ggselflow.handlers.seen_events import SeenSales
@@ -33,7 +34,7 @@ class OrderHandler(Handler):
         :param results_api:
             Пустой список, который метод заполняет новыми продажами (уже разобранными в InvoiceData).
         """
-        seen_: SeenSales = self._seen
+        seen: SeenSales = self._seen
         sales: list[InvoiceItem] = result.sales
         sales_data = self._parse_snapshot(
             sales,
@@ -44,15 +45,22 @@ class OrderHandler(Handler):
             id_field="invoice_id",
         )
 
+        if self.is_warmed_up and len(sales) >= self._args_api_func.get("top", LAST_SALES_TOP) and not any(
+                seen.has_key(sale.invoice_id) for sale in sales_data
+        ):
+            self._warn_response(ErrorCode.INCOMPLETE_SALES_WINDOW, "Окно продаж полностью сменилось, возможен пропуск")
+
+        snapshot_ids: set[int] = set()
         for sale_data in sales_data:
             invoice_id = sale_data.invoice_id
+            if invoice_id in snapshot_ids:
+                continue
+            snapshot_ids.add(invoice_id)
             date_sale = sale_data.date
 
-            if seen_.is_changed(invoice_id, date_sale):
-                logger.info(
-                    f"Обнаружен новый заказ [invoice_id: {invoice_id} | Дата: {date_sale}]")
-
-                seen_.add(invoice_id, date_sale)
+            if seen.is_changed(invoice_id, date_sale):
+                logger.info(f"Обнаружен новый заказ [invoice_id: {invoice_id}]")
+                seen.add(invoice_id, date_sale)
 
                 results_api.append(sale_data)
 
@@ -63,14 +71,10 @@ class OrderHandler(Handler):
         with TimeLogger(f"{self.__class__.__name__} <func: _dispatch>"):
             results_api: list[InvoiceData] = []
 
-            # Внутри функции меняется `results_api`!!!
             self._collect_new_sales(result, results_api=results_api)
-
-            contexts = [
-                self._bind_result(OrderHandlerResult(result_api=sale))
-                for sale in results_api
-            ]
-
             if self.is_warmed_up:
-                self._notify(contexts)
+                self._notify([
+                    self._bind_result(OrderHandlerResult(result_api=sale))
+                    for sale in results_api
+                ])
         return 1

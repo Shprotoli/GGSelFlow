@@ -2,7 +2,7 @@
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TypeVar
 
-from ggselflow.exceptions import ErrorCode, ValidationException
+from ggselflow.exceptions import ErrorCode, ResponseValidationException, ValidationException
 from ggselflow.models.api.page import Page
 
 M = TypeVar("M")
@@ -34,10 +34,16 @@ async def paginate(
     loaded = 0
     while True:
         page = await fetch_page(page_number)
+        if page.page != page_number and (page.items or page.total_pages is not None):
+            raise ResponseValidationException(
+                "Сервер вернул другую страницу списка.",
+                code=ErrorCode.INVALID_LIST_RESPONSE,
+                context={"requested_page": page_number, "page": page.page},
+            )
         loaded += 1
         for item in page.items:
             yield item
-        if not page.items or not page.has_next or (max_pages is not None and loaded >= max_pages):
+        if not page.has_next or (not page.items and page.total_pages is None) or (max_pages is not None and loaded >= max_pages):
             return
         page_number += 1
 

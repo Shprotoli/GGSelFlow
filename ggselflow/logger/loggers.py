@@ -19,6 +19,9 @@ SECRET_PATTERN = re.compile(
 
 def redact(text: str) -> str:
     """Заменяет значения токенов, ключей и подписей в тексте на `***`."""
+    text = re.sub(r"(?i)(unique-code/)[^/?#\s'\"]+", r"\1***", text)
+    text = re.sub(r"(?i)(authorization['\"]?\s*[:=]\s*['\"]?)(?:bearer|basic)\s+[^\s'\",}]+", r"\1***", text)
+    text = re.sub(r"(?i)([?&](?:email|search|q)=)[^&\s'\"]+", r"\1***", text)
     return SECRET_PATTERN.sub(lambda match: (match.group(1) or match.group(2)) + "***", text)
 
 
@@ -26,6 +29,7 @@ def redact(text: str) -> str:
 # `HTTP Request: ...`, httpcore — в свою диагностику. Фильтр вешается на каждый логгер, который пишет
 # записи: фильтр логгера не применяется к записям дочерних логгеров
 HTTP_LOGGERS = (
+    "ggsel_py.api.client",
     "httpx",
     "httpcore",
     "httpcore.connection",

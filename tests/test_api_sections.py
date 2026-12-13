@@ -1,6 +1,7 @@
 """
 Ручные запросы ``bot.ggsel``: общие помощники разделов, пагинация, разделы V1 и V2, фасад GGSel.
 """
+import asyncio
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
@@ -345,11 +346,11 @@ async def test_chats_send_messages_list_and_iteration():
     """
     api = fake_api()
     ggsel = GGSel(api)
+    api.api_v1.chats.create_message_without_file.return_value = NS(status_code=200)
     await ggsel.chats.send(7, "Спасибо")
     api.api_v1.chats.create_message_without_file.assert_awaited_once_with(7, "Спасибо")
     with pytest.raises(ValidationException):
         await ggsel.chats.send(7, None)
-
     api.api_v1.chats.list_messages.return_value = NS(
         messages=[{"id": 1, "message": "hi", "buyer": 1, "seller": 0, "date_written": "2026-01-01"}]
     )
@@ -688,7 +689,7 @@ async def test_options_archive_sends_option_ids_and_waits(monkeypatch):
         return NS(data=lists.pop(0) if lists else [OPTION])
 
     async def fast_sleep(delay):
-        return None
+        await asyncio.sleep(0)
 
     monkeypatch.setattr(options_module.ggsel_handlers, "async_request_and_parse", request_and_parse)
     monkeypatch.setattr(ggsel_category, "async_request_and_parse", request_and_parse)
@@ -923,6 +924,7 @@ async def test_stock_archive_waits_until_items_disappear(monkeypatch):
     sleeps = []
 
     async def fast_sleep(delay):
+        await asyncio.sleep(0)
         sleeps.append(delay)
 
     monkeypatch.setattr(stock_module, "sleep", fast_sleep)

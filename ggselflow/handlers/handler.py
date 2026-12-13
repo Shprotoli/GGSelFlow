@@ -18,6 +18,7 @@ from ggselflow.exceptions import (
     ErrorCode,
     InvalidStateException,
     ProjectException,
+    ResponseValidationException,
     ValidationException,
 )
 from ggselflow.logger.loggers import GLogger
@@ -47,7 +48,7 @@ class Handler(ABC):
         self._args_api_func = args_api_func
 
         self._success_iteration = 0
-        self._register_function = []
+        self._register_function: list[tuple[Callable, Filter]] = []
 
         self.api = api_master
 
@@ -63,6 +64,8 @@ class Handler(ABC):
 
         # Обработчик опрашивается: от update до возврата в реестр (dispatch или ошибка update)
         self._running = False
+        self._poll_task: Task | None = None
+        self._on_error: Callable[[ProjectException], None] | None = None
         # Сильные ссылки на фоновые задачи: event loop хранит только слабые, и без них
         # незавершённая задача (update, dispatch, callback) может быть собрана сборщиком мусора
         self._background_tasks: set[Task] = set()
@@ -74,7 +77,7 @@ class Handler(ABC):
 
     def update(self, callback: Callable):
         self._running = True
-        task = self._spawn(self._update())
+        task = self._poll_task = self._spawn(self._update())
         task.add_done_callback(
             partial(
                 callback,
@@ -83,13 +86,24 @@ class Handler(ABC):
         )
 
     def dispatch(self, result_main: ApiResult, task_queue_: dict):
-        task = self._spawn(self._dispatch_safely(result_main))
+        task = self._poll_task = self._spawn(self._dispatch_safely(result_main))
         task.add_done_callback(lambda _: self.release(task_queue_))
 
     def release(self, task_queue_: dict):
         """Завершает итерацию опроса и возвращает обработчик в реестр подписок."""
         self._running = False
+        self._poll_task = None
         task_queue_[self.HANDLER_TITLE] = self
+
+    def _report_error(self, error: ProjectException) -> None:
+        """Передаёт сбой активному циклу в строгом режиме."""
+        if self._on_error is not None:
+            self._on_error(error)
+
+    def _warn_response(self, code: ErrorCode, message: str) -> None:
+        """Сообщает о неполных данных, не прерывая доставку остальных элементов снимка."""
+        self._logger.warning(f"{message} [{code}].")
+        self._report_error(ResponseValidationException(message, code=code))
 
     def _parse_snapshot(
             self,
@@ -117,7 +131,9 @@ class Handler(ABC):
         def report(item: Any, error: ValidationError) -> None:
             item_id = item.get(id_field) if isinstance(item, Mapping) else getattr(item, id_field, None)
             fields = tuple(sorted({".".join(map(str, issue["loc"])) for issue in error.errors()}))
-            key = (repr(item_id), fields)
+            item_id = item_id if isinstance(item_id, int) else None
+            self._report_error(ResponseValidationException("Повреждён элемент снимка.", code=item_code))
+            key = (item_id, fields)
             reported.add(key)
             log = self._logger.debug if key in self._reported_invalid else self._logger.warning
             log(
@@ -176,23 +192,22 @@ class Handler(ABC):
     def _register(self, function_call: tuple[Callable, Filter]):
         self._register_function.append(function_call)
 
-        # Фильтр может содержать персональные данные (email, текст), поэтому только debug
-        logger.debug(
-            f"Функция {getattr(function_call[0], '__qualname__', function_call[0])} с фильтром "
-            f"{function_call[1]!r} зарегистрирована в обработчике <class: {self.__class__.__name__}>")
+        # Значения фильтра могут содержать адрес, текст сообщения или код заказа.
+        logger.debug(f"Подписка зарегистрирована в {type(self).__name__} ({type(function_call[1]).__name__})")
 
-    def _notify(self, context: Iterable[Any]):
-        for context in context:
+    def _notify(self, contexts: Iterable[Any]) -> None:
+        for context in contexts:
             for func, filter_ in self._register_function:
                 try:
-                    matches = filter_(context)
+                    matches = bool(filter_(context))
                 except Exception as error:
-                    log_project_error(
+                    failure = log_project_error(
                         logger,
                         "Не удалось применить фильтр callback",
                         error,
                         operation=Operation.CALLBACK_FILTER,
                     )
+                    self._report_error(failure)
                     continue
 
                 if matches:
@@ -234,12 +249,13 @@ class Handler(ABC):
             operation=self.HANDLER_TITLE,
         )
         self._seen.recover()
+        self._report_error(error)
 
     async def _update(self):
         try:
             request = self._func_api(**self._args_api_func)
             return await call_ggsel_api(self.API_OPERATION, request, api=self.api)
-        except CancelledError:
+        except (CancelledError, ProjectException):
             raise
         except Exception as error:
             raise to_project_exception(
@@ -289,12 +305,13 @@ class Handler(ABC):
         except CancelledError:
             raise
         except Exception as error:
-            log_project_error(
+            failure = log_project_error(
                 logger,
                 "Callback обработчика завершился с ошибкой",
                 error,
                 operation=Operation.CALLBACK,
             )
+            self._report_error(failure)
 
     @abstractmethod
     async def _dispatch(self, result: ApiResult) -> int:

@@ -106,7 +106,7 @@ class Predicate(Filter):
         self.func = func
 
     def __call__(self, result: Any) -> bool:
-        return bool(self.func(result))
+        return bool(_reject_awaitable(self.func(result), "predicate"))
 
     def __repr__(self) -> str:
         return f"Predicate({getattr(self.func, '__qualname__', self.func)!r})"
@@ -263,7 +263,10 @@ class Field:
                 "in_ принимает коллекцию значений.",
                 code=ErrorCode.INVALID_FILTER,
             )
-        values = frozenset(values) if all(isinstance(value, Hashable) for value in values) else tuple(values)
+        try:
+            values = frozenset(values)
+        except TypeError:
+            values = tuple(values)
         return self._condition(lambda value: value in values, f"in {sorted(values, key=repr)!r}")
 
     def contains(self, part: Any, *, ignore_case: bool = False) -> FieldCondition:
@@ -290,14 +293,14 @@ class Field:
     def regex(self, pattern: str | re.Pattern, flags: int = 0) -> FieldCondition:
         """Строковое поле содержит совпадение с регулярным выражением (``re.search``)."""
         try:
-            compiled = re.compile(pattern, flags) if isinstance(pattern, str) else pattern
-        except re.error as error:
+            compiled = re.compile(pattern, flags)
+        except (re.error, TypeError, ValueError, OverflowError) as error:
             raise ValidationException(
                 "Некорректное регулярное выражение фильтра.",
                 code=ErrorCode.INVALID_FILTER,
                 cause=error,
             ) from error
-        if not isinstance(compiled, re.Pattern):
+        if not isinstance(compiled.pattern, str):
             raise ValidationException(
                 "regex принимает строку или re.Pattern.",
                 code=ErrorCode.INVALID_FILTER,

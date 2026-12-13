@@ -1,21 +1,51 @@
 from asyncio import create_task, gather
-from typing import Type
+from contextlib import contextmanager
 from logging.config import dictConfig
 
 from ggsel_py import ApiLimiter
 from ggsel_py.api.client import LIMIT_REQUESTS_PER_SECOND, LIMIT_ASYNC_REQUESTS
 
+import ggselflow.logger.config as logger_config
 from ggselflow.api.facade import GGSel
 from ggselflow.event_dispatcher import EventDispatcher
-from ggselflow.signals import EventRegistry
 from ggselflow.event_loop import EventLoop
+from ggselflow.exceptions import ConfigurationException, ErrorCode
+from ggselflow.logger.config import LOGGING_CONFIG
+from ggselflow.logger.loggers import GLogger
 from ggselflow.scheduler import Scheduler
 from ggselflow.settings import DEFAULT_DELAY, validate_credentials, validate_delay, validate_limit
-import ggselflow.logger.config as logger_config
-from ggselflow.logger.loggers import GLogger
-from ggselflow.logger.config import LOGGING_CONFIG
+from ggselflow.signals import EventRegistry
 
 logger = GLogger(__name__)
+
+_active_limits: tuple[int, int] | None = None
+_active_runs = 0
+
+
+@contextmanager
+def _shared_limits(concurrency: int, rps: int):
+    """Одновременно запущенные Bot делят один лимитер ggsel_py с одинаковыми настройками."""
+    global _active_limits, _active_runs
+    limits = (concurrency, rps)
+    if _active_runs == 0:
+        cooldown = getattr(ApiLimiter, "_cooldown", None)
+        rate = getattr(ApiLimiter, "_rate", None)
+        ApiLimiter.configure(concurrency, rps)
+        if cooldown is not None:
+            ApiLimiter._cooldown = cooldown
+        if rate is not None and rate.rate < rate.max_rate:
+            ApiLimiter._rate.rate = min(rate.rate, rps)
+        _active_limits = limits
+    elif limits != _active_limits:
+        raise ConfigurationException(
+            "Одновременно работающие боты должны использовать одинаковые лимиты ggsel_py.",
+            code=ErrorCode.INVALID_REQUEST_LIMIT,
+        )
+    _active_runs += 1
+    try:
+        yield
+    finally:
+        _active_runs -= 1
 
 
 class Bot:
@@ -25,8 +55,8 @@ class Bot:
             token: str = "",
             delay: float = DEFAULT_DELAY,
 
-            event_loop_instance: Type[EventLoop] = EventLoop,
-            event_dispatcher_instance: Type[EventDispatcher] = EventDispatcher,
+            event_loop_instance: type[EventLoop] = EventLoop,
+            event_dispatcher_instance: type[EventDispatcher] = EventDispatcher,
 
             debug: bool = False,
             receive_unread_on_start: bool = False,
@@ -88,12 +118,22 @@ class Bot:
             *,
             limit_async_requests: int = LIMIT_ASYNC_REQUESTS,
             limit_requests_per_second: int = LIMIT_REQUESTS_PER_SECOND,
-    ):
+            raise_on_error: bool = False,
+    ) -> None:
+        """В строгом режиме передаёт вызывающему коду первый сбой опроса или доставки."""
         validate_limit("limit_async_requests", limit_async_requests)
         validate_limit("limit_requests_per_second", limit_requests_per_second)
 
-        ApiLimiter.configure(limit_async_requests, limit_requests_per_second)
+        with _shared_limits(limit_async_requests, limit_requests_per_second):
+            await self._listen(limit_async_requests, limit_requests_per_second, raise_on_error)
 
+    async def _listen(
+            self,
+            limit_async_requests: int,
+            limit_requests_per_second: int,
+            raise_on_error: bool,
+    ) -> None:
+        """Проверяет доступ и запускает опрос вместе с планировщиком."""
         logger.debug(
             f"Лимит асинхронных запросов: {limit_async_requests} | Лимит RPS: {limit_requests_per_second}"
         )
@@ -104,7 +144,8 @@ class Bot:
 
         logger.info(f"Запуск цикла событий <class: {self._event_loop.__class__.__name__}>")
 
-        listen_task = create_task(self._event_loop.listen())
+        listen = self._event_loop.listen
+        listen_task = create_task(listen(raise_on_error=True) if raise_on_error else listen())
         scheduler_task = create_task(self._scheduler.run())
         try:
             # Планировщик без задач завершается сразу; бот работает, пока слушает события
@@ -117,10 +158,8 @@ class Bot:
 
     def _init_event_loop(
             self,
-            event_loop_instance: Type[EventLoop],
+            event_loop_instance: type[EventLoop],
             delay: float,
     ):
-        event_loop_instance: Type[EventLoop]
-
         subscribed_events = self._events_dispatcher.subscribed
         self._event_loop = event_loop_instance(delay, subscribed_events)

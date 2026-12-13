@@ -1,4 +1,4 @@
-from asyncio import CancelledError
+from asyncio import CancelledError, timeout
 from collections.abc import Awaitable, Callable
 from inspect import iscoroutine
 from typing import Any, TypeVar
@@ -9,6 +9,7 @@ from ggsel_py.schemas.v1.error_response_object import ErrorResponseObject
 from ggsel_py.schemas.general_objects import UndetectedObject
 from ggsel_py.schemas.v2.error_with_entity_object import ErrorWithEntityObject
 
+from ggselflow.enums import Operation
 from ggselflow.exceptions import (
     T,
     ErrorCode,
@@ -22,6 +23,17 @@ from ggselflow.exceptions import (
 )
 
 M = TypeVar("M", bound=BaseModel)
+
+# Включает ожидание слота и повторы ggsel_py. Обновление токена имеет собственный бюджет.
+API_REQUEST_TIMEOUT = 120.0
+V2_OPERATIONS = frozenset({
+    Operation.LIST_CATEGORIES, Operation.SEARCH_CATEGORIES, Operation.LIST_OFFERS, Operation.GET_OFFER,
+    Operation.CREATE_OFFER, Operation.PATCH_OFFER, Operation.ACTIVATE_OFFERS, Operation.PAUSE_OFFERS,
+    Operation.DELETE_OFFERS, Operation.LIST_PRODUCTS, Operation.CREATE_PRODUCTS, Operation.ARCHIVE_PRODUCTS,
+    Operation.VIEW_OPTION, Operation.LIST_OPTIONS, Operation.CREATE_OPTIONS, Operation.ARCHIVE_OPTIONS,
+    Operation.OPTIONS_VISIBILITY, Operation.UPSERT_VARIANTS, Operation.ARCHIVE_VARIANTS,
+    Operation.VARIANTS_VISIBILITY, Operation.ASYNC_JOB_RESULT,
+})
 
 
 def api_error_from_status(
@@ -99,6 +111,9 @@ def _v2_errors(response: Any) -> list | None:
 
 def ensure_successful_api_response(response: T, *, operation: str) -> T:
     """Не даёт error-объектам ggsel_py попасть в обработчики как данные."""
+    if isinstance(response, ErrorResponseObject) and operation == Operation.API_LOGIN:
+        raise AuthenticationException("GGSel отклонил вход V1.", context={"operation": operation})
+
     if isinstance(response, ErrorResponseObject):
         raise ExternalServiceException(
             "GGSel API вернул ошибку при выполнении операции.",
@@ -119,9 +134,23 @@ def ensure_successful_api_response(response: T, *, operation: str) -> T:
         )
 
     status_code = getattr(response, "status_code", None)
-    if isinstance(status_code, int) and status_code >= 400:
+    if isinstance(status_code, int) and not 200 <= status_code < 300:
         raise api_error_from_status(status_code, operation=operation)
 
+    payload = response.data if isinstance(response, UndetectedObject) else response
+    retval = payload.get("retval") if isinstance(payload, dict) else getattr(payload, "retval", None)
+    success = payload.get("success") if isinstance(payload, dict) else getattr(payload, "success", None)
+    if success is False or (isinstance(retval, (int, str)) and retval not in (0, "0")):
+        raise ExternalServiceException(
+            "GGSel API не выполнил операцию.",
+            code=ErrorCode.GGSEL_API_ERROR,
+            context={"operation": operation},
+        )
+    if response is None or (operation == Operation.CREATE_MESSAGE and status_code != 200):
+        raise ResponseValidationException(
+            "GGSel API не подтвердил выполнение операции.",
+            context={"operation": operation},
+        )
     return response
 
 
@@ -183,7 +212,7 @@ async def call_ggsel_api(operation: str, request: Awaitable[T], *, api: Any = No
     # Импорт внутри функции: auth.py сам вызывает call_ggsel_api
     from ggselflow.api.auth import token_manager_of
 
-    manager = token_manager_of(api)
+    manager = None if operation in V2_OPERATIONS else token_manager_of(api)
     if manager is not None:
         try:
             await manager.ensure()
@@ -194,13 +223,22 @@ async def call_ggsel_api(operation: str, request: Awaitable[T], *, api: Any = No
             raise
 
     try:
-        response = await request
+        async with timeout(API_REQUEST_TIMEOUT):
+            response = await request
     except CancelledError:
         raise
     except Exception as error:
         project_error = to_project_exception(error, operation=operation)
         if manager is not None and isinstance(project_error, AuthenticationException):
             manager.expire()
+        if project_error.context.get("operation") == Operation.HTTP_REQUEST:
+            project_error.context["operation"] = operation
+            if operation == Operation.API_LOGIN and project_error.context.get("status_code") == 400:
+                raise AuthenticationException(
+                    "GGSel отклонил вход V1.", context={"operation": operation, "status_code": 400},
+                ) from error
+        if project_error is error:
+            raise
         raise project_error from error
 
     try:

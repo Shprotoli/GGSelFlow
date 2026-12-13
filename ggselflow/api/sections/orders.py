@@ -10,12 +10,19 @@ from ggselflow.models.handler.contexts import ORDER_CONTEXT, UNIQUE_CODE_CONTEXT
 
 def normalize_unique_code(code: str) -> str:
     """Проверяет уникальный код до запроса: пустой код в API не передаётся."""
-    if not isinstance(code, str) or not code.strip():
+    # ggsel_py подставляет код в путь URL без экранирования.
+    code = code.strip() if isinstance(code, str) else ""
+    if (
+        not code
+        or code in (".", "..")
+        or any(char in code for char in "/\\?#%")
+        or not code.isprintable()
+    ):
         raise ValidationException(
-            "Уникальный код должен быть непустой строкой.",
+            "Уникальный код должен быть непустым сегментом пути.",
             code=ErrorCode.INVALID_UNIQUE_CODE,
         )
-    return code.strip()
+    return code
 
 
 class Orders(ApiSection):

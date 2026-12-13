@@ -42,21 +42,20 @@ class BaseSchema(BaseModel):
         self._bind_api(require_api(api), set())
 
     def _bind_api(self, api: GgselApiMaster, visited: set[int]) -> None:
-        if id(self) in visited:
-            return
-        visited.add(id(self))
-        self._api_ctx = api
-
-        for field_name in type(self).model_fields:
-            # Устанавливаем `_api_ctx` всем `BaseSchema` внутри текущего `BaseSchema` рекурсивно
-            value = getattr(self, field_name)
-
+        pending: list[Any] = [self]
+        while pending:
+            value = pending.pop()
+            if not isinstance(value, (BaseModel, dict, list, tuple)) or id(value) in visited:
+                continue
+            visited.add(id(value))
             if isinstance(value, BaseSchema):
-                value._bind_api(api, visited)
-            elif isinstance(value, (list, tuple)):
-                for item in value:
-                    if isinstance(item, BaseSchema):
-                        item._bind_api(api, visited)
+                value._api_ctx = api
+            if isinstance(value, BaseModel):
+                pending.extend(getattr(value, name) for name in type(value).model_fields)
+            elif isinstance(value, dict):
+                pending.extend(value.values())
+            else:
+                pending.extend(value)
 
     def contains(
             self,

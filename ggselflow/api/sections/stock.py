@@ -6,13 +6,14 @@
 """
 from __future__ import annotations
 
-from asyncio import sleep
+from asyncio import sleep, timeout as time_limit
 from collections.abc import AsyncIterator, Iterable
-from time import monotonic
 from typing import Any
 
 from ggselflow.api.contexts import ContextName
-from ggselflow.api.sections.base import ApiSection, ensure_success, field, parse_list, require_ids
+from ggselflow.api.sections.base import (
+    ApiSection, ensure_success, field, parse_list, require_ids, validate_archive_timeout,
+)
 from ggselflow.enums import Locale, Operation, OrderDir, ProductStatus
 from ggselflow.exceptions import ErrorCode, ExternalServiceException, ValidationException
 from ggselflow.models.api.stock import StockItemData
@@ -99,6 +100,8 @@ class Stock(ApiSection):
         в списке товаров в наличии (не дольше `timeout` секунд).
         """
         ids = require_ids(product_ids, ErrorCode.INVALID_STOCK_ITEMS, "товары")
+        if wait:
+            validate_archive_timeout(timeout)
         await self._archive(ids, delete_all=False, locale=locale)
         if wait:
             await self._wait_archived(set(ids), timeout)
@@ -116,28 +119,31 @@ class Stock(ApiSection):
         С `wait=True` ждёт, пока список товаров в наличии не опустеет. Иначе товары, добавленные
         сразу после вызова, GGSel может убрать вместе со старыми (живой тест).
         """
+        if wait:
+            validate_archive_timeout(timeout)
         await self._archive(None, delete_all=True, locale=locale)
         if wait:
             await self._wait_archived(None, timeout)
 
     async def _wait_archived(self, ids: set[int] | None, timeout: float) -> None:
         """Ждёт, пока товаров `ids` (``None`` — всех) не будет в наличии; пауза растёт вдвое до 2 с."""
-        deadline = monotonic() + timeout
         delay = 0.25
-        while True:
-            items = await self.list()
-            left = [item for item in items if ids is None or item.id in ids]
-            if not left:
-                return
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise ExternalServiceException(
-                    "GGSel не убрал товары за отведённое время.",
-                    code=ErrorCode.ASYNC_JOB_TIMEOUT,
-                    context={"operation": Operation.ARCHIVE_PRODUCTS, "left": len(left), "timeout": timeout},
-                )
-            await sleep(min(delay, remaining))
-            delay = min(delay * 2, 2.0)
+        left = None
+        try:
+            async with time_limit(timeout):
+                while True:
+                    items = await self.list()
+                    left = len(items) if ids is None else sum(item.id in ids for item in items)
+                    if not left:
+                        return
+                    await sleep(delay)
+                    delay = min(delay * 2, 2.0)
+        except TimeoutError as error:
+            raise ExternalServiceException(
+                "GGSel не убрал товары за отведённое время.",
+                code=ErrorCode.ASYNC_JOB_TIMEOUT,
+                context={"operation": Operation.ARCHIVE_PRODUCTS, "left": left, "timeout": timeout},
+            ) from error
 
     async def _archive(self, ids: list[int] | None, *, delete_all: bool, locale) -> None:
         if self.variant_id is None:

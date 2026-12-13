@@ -4,7 +4,7 @@
 Например, :class:`ChatItem` представляет отдельный тип элемента списка,
 возвращаемого методом :meth:`self._api_v1.chats.list_chats`.
 """
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 
 class ChatItem(TypedDict):
@@ -12,8 +12,8 @@ class ChatItem(TypedDict):
     email: str
     product: int
     last_message: str
-    cnt_msg: int | None
-    cnt_new: int | None
+    cnt_msg: NotRequired[int | None]
+    cnt_new: NotRequired[int | None]
 
 
 class ProductItem(TypedDict):
@@ -22,7 +22,7 @@ class ProductItem(TypedDict):
     price_rub: float
     price_usd: float
     price_eur: float
-    price_uah: float | None
+    price_uah: NotRequired[float | None]
 
 
 class InvoiceItem(TypedDict):

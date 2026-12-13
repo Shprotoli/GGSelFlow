@@ -3,7 +3,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 
 from ggselflow.api.pagination import paginate
-from ggselflow.api.sections.base import ApiSection, checked_payload, field, parse_list
+from ggselflow.api.sections.base import ApiSection, field, parse_list
 from ggselflow.enums import CodeFilter, Operation, ReceiptType
 from ggselflow.models.api.account import BalanceData, ReceiptData
 from ggselflow.models.api.page import Page
