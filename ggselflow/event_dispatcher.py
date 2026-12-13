@@ -67,6 +67,18 @@ async def _check_http_status(response: httpx.Response) -> None:
         except ValueError:
             payload = None
         error = api_error_from_status(response.status_code, operation=Operation.HTTP_REQUEST)
+        if response.status_code == 422 and isinstance(payload, dict):
+            if request.url.path == "/api_sellers/v2/advertising/bids" and isinstance(payload.get("failed"), list):
+                error.context["failed"] = [
+                    {"offer_id": row["offer_id"], "errors": [s for s in row["errors"] if isinstance(s, str)]}
+                    for row in payload["failed"]
+                    if isinstance(row, dict) and type(row.get("offer_id")) is int and isinstance(row.get("errors"), list)
+                ]
+            if request.url.path == "/api_sellers/v2/advertising/bid_cost_calculations" and isinstance(payload.get("data"), dict):
+                error.context["bid_costs"] = {
+                    key: payload["data"][key] for key in ("currency", "daily_total", "period_total", "days")
+                    if type(payload["data"].get(key)) in (str, int, float)
+                }
         if isinstance(payload, dict) and isinstance(payload.get("errors"), list):
             error.context.update(
                 error_codes=_v2_error_codes(payload["errors"]),

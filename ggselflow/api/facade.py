@@ -9,6 +9,7 @@ from typing import Any
 
 from ggselflow.api.contexts import ContextCache
 from ggselflow.api.sections.account import Account
+from ggselflow.api.sections.advertising import Advertising
 from ggselflow.api.sections.categories import Categories
 from ggselflow.api.sections.chats import Chats
 from ggselflow.api.sections.jobs import Jobs
@@ -27,6 +28,7 @@ class GGSel:
         self._api = api
         self._cache = cache
         self.account = Account(api, cache)
+        self.advertising = Advertising(api, cache)
         self.categories = Categories(api, cache)
         self.chats = Chats(api, cache)
         self.orders = Orders(api, cache)

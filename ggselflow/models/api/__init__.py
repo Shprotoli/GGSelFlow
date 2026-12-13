@@ -1,3 +1,10 @@
+from ggselflow.models.api.advertising import (
+    BidCostsData, BidSellerData, AdvertisingBidData,
+    AdvertisingTemplateData, TemplateBidData, AdvertisingTemplateDetailData,
+    TemplateItemData, TemplateOfferErrorData, SkippedOfferData,
+    AddedOffersData, UpdatedBidsData, RemovedOffersData,
+    AdvertisingPaginationData, AdvertisingPage,
+)
 from ggselflow.models.api.chat import ChatData
 from ggselflow.models.api.invoice import InvoiceData
 from ggselflow.models.api.order import OrderData

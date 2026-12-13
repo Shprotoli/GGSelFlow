@@ -129,6 +129,33 @@ async for offer in bot.ggsel.offers.iter_offers(status=OfferStatus.PAUSED):
 - Обходы ошибок ggsel_py (сам ggsel_py не меняется): корневые категории без `parent_id`, ключ `option_ids` вместо `options_ids` в `archive_options`, ответ `get_async_job_result` вида `{"data": {...}}` с `results` строкой JSON, методы без схемы ответа (`@endpoint(None)`).
 - Секрет для `apilogin` (`api_secret`) — тот же API-ключ, что и для V2 (живой тест).
 
+### Ставки и шаблоны рекламы V2
+
+Обновите оба репозитория вместе. Нужен `ggsel_py.api.v2.advertising`. Все 12 маршрутов используют API-ключ в `Authorization`. Список и [расчёт стоимости](https://seller.ggsel.com/docs/v2/calculate-advertising-bid-costs) не размещают ставки. Пример выполняет реальные запросы на чтение.
+
+```python
+async def estimate(ads):
+    page = await ads.list_bids(date="2027-01-15", category_id=12, limit=20)
+    costs = await ads.calculate_bid_costs(
+        "2027-01-15", "2027-01-17", offer_ids=[101, 102], daily_total=0.4,
+    )
+    by_template = await ads.calculate_bid_costs("2027-01-15", "2027-01-17", template_id=3)
+    return page, costs, by_template
+```
+
+| Операция | Вызов у `ads` |
+| --- | --- |
+| [Список ставок](https://seller.ggsel.com/docs/v2/list-advertising-bids) | `list_bids(date=..., category_id=..., page=1, limit=100)` |
+| [Размещение](https://seller.ggsel.com/docs/v2/create-advertising-bids) | `create_bids(start, end, offer_ids=[101], sum=0.4)` или `create_bids(start, end, template_id=3)` |
+| [Шаблоны](https://seller.ggsel.com/docs/v2/list-advertising-templates) | `list_templates()`, `get_template(3)`, `create_template("Акция", items)`, `rename_template(3, "Весна")`, `delete_templates([3])` |
+| [Позиции](https://seller.ggsel.com/docs/v2/list-advertising-template-items) | `list_template_items(3, kind="saved")`, `add_template_offers(3, [101])`, `update_template_bids(3, items)`, `remove_template_offers(3, [101])` |
+
+**Внимание.** `create_bids` размещает платные ставки. Передайте период (`datetime.date` или `YYYY-MM-DD`) и один источник. При размещении укажите 1–250 офферов и ставку `sum` на один оффер в день. В расчёте ставка называется `daily_total`, клиент проверяет непустой список без верхнего предела. Для шаблона укажите только `template_id`. Клиент сам подставляет `template_summpay_id` и ноль при расчёте. Изменения шаблонов записываются на сервер. Пример позиций — `items = [{"offer_id": 101, "bid": 0.4}]`. Пакеты шаблонов ограничены 500 позициями или ID. Проверяйте `skipped` и `errors_by_offer` даже при HTTP 200. После сбоя сверяйте результат перед повтором.
+
+Вызовите `page, costs, by_template = await estimate(bot.ggsel.advertising)` у настроенного бота. Суммы в `costs.daily_total` и `costs.period_total` имеют тип `Decimal`. У страниц доступны `items`, `has_next`, а для ставок также `polling_required`. Автоматического ожидания пересчёта нет. Для последовательного чтения используйте `async for` с `iter_bids`, `iter_templates` и `iter_template_items(3)`. У каждого есть `max_pages`.
+
+При успешном размещении и удалении шаблонов возвращается `None`. После попытки размещения сбрасывается кэш баланса. При HTTP 422 проверяйте `ExternalServiceException.context`. Там могут быть `failed` со списком ошибок по офферам или `bid_costs` с расчётом и `error_codes` со значением `INSUFFICIENT_BALANCE`. Не записывайте контекст в лог.
+
 ## Периодические задачи
 
 ```python

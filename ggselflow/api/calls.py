@@ -5,6 +5,7 @@ from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
+from ggsel_py.api.v2.advertising import AdvertisingParameterError
 from ggsel_py.schemas.v1.error_response_object import ErrorResponseObject
 from ggsel_py.schemas.general_objects import UndetectedObject
 from ggsel_py.schemas.v2.error_with_entity_object import ErrorWithEntityObject
@@ -20,6 +21,7 @@ from ggselflow.exceptions import (
     ProjectException,
     ResponseValidationException,
     InvalidStateException,
+    ValidationException,
 )
 
 M = TypeVar("M", bound=BaseModel)
@@ -27,6 +29,10 @@ M = TypeVar("M", bound=BaseModel)
 # Включает ожидание слота и повторы ggsel_py. Обновление токена имеет собственный бюджет.
 API_REQUEST_TIMEOUT = 120.0
 V2_OPERATIONS = frozenset({
+    Operation.CALCULATE_BID_COSTS, Operation.LIST_BIDS, Operation.CREATE_BIDS,
+    Operation.LIST_TEMPLATES, Operation.CREATE_TEMPLATE, Operation.DELETE_TEMPLATES,
+    Operation.GET_TEMPLATE, Operation.RENAME_TEMPLATE, Operation.LIST_TEMPLATE_ITEMS,
+    Operation.ADD_TEMPLATE_OFFERS, Operation.UPDATE_TEMPLATE_BIDS, Operation.REMOVE_TEMPLATE_OFFERS,
     Operation.LIST_CATEGORIES, Operation.SEARCH_CATEGORIES, Operation.LIST_OFFERS, Operation.GET_OFFER,
     Operation.CREATE_OFFER, Operation.PATCH_OFFER, Operation.ACTIVATE_OFFERS, Operation.PAUSE_OFFERS,
     Operation.DELETE_OFFERS, Operation.LIST_PRODUCTS, Operation.CREATE_PRODUCTS, Operation.ARCHIVE_PRODUCTS,
@@ -158,6 +164,11 @@ def to_project_exception(error: Exception, *, operation: str) -> ProjectExceptio
     """Приводит ожидаемые низкоуровневые ошибки к единому контракту."""
     if isinstance(error, ProjectException):
         return error
+
+    if isinstance(error, AdvertisingParameterError):
+        return ValidationException(
+            str(error), code=ErrorCode.INVALID_REQUEST_PARAMETER, context={"operation": operation},
+        )
 
     if isinstance(error, httpx.HTTPStatusError):
         return api_error_from_status(
